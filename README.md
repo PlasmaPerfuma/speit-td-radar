@@ -106,6 +106,63 @@ Outputs go to `out\<course>_<td>\`:
 
 Embedded raster figures from the original PDF are copied into `figures/` and inserted after the translated statement.
 
+### Broken PDF text layer fallback
+
+Some PDFs use Type 3 fonts without a ToUnicode map; `pdftotext` then returns control characters and the quality gate refuses them. Put a human/OCR transcription at `data\manual\<course-slug>_<td>.txt` (for example `data\manual\séries_td7.txt`) and run `generate` again. The pipeline uses the transcription automatically when extraction fails. You can also bypass PDF extraction directly:
+
+```powershell
+python app\tdradar.py generate-text --text data\manual\séries_td7.txt `
+  --course "Séries" --td TD7
+```
+
+The notification is marked `（文本回退）` so it is clear the source was transcribed rather than extracted.
+
+## TP Radar
+
+TP Radar is the lab-handout companion. It scans the Physique (1)/(2) Canvas
+modules (so old TP1–TP4 releases are included), pairs `Énoncé_TPn.pdf` with
+`Présentation(PPT)_TPn.pdf`, and keeps the **original PDF pages untouched**.
+After each source page it inserts a Chinese annotation page, so figures,
+section order and the teacher's layout stay intact.
+
+The LLM reads the pre-class section in one call and returns:
+
+- whether there is pre-class work (`【有课前任务】` / `【无课前任务】`);
+- per-question theory translation/knowledge/solution, or a text-only software
+  card for tools such as LTspice;
+- per-page notes and protocol quick-reference cards.
+
+```powershell
+# Inspect everything Canvas exposes for TP
+python app\tdradar.py tp-scan --download-only --no-notify
+
+# Process new handouts (all courses, skips already-processed state)
+python app\tdradar.py tp-scan
+
+# One group only
+python app\tdradar.py tp-scan --only TP4
+
+# Daily 08:00 task (hidden VBS, no console/popup)
+python app\tdradar.py tp-schedule show
+python app\tdradar.py tp-schedule install
+python app\tdradar.py tp-schedule status
+```
+
+TP notifications use a **separate** robot, `data\tp_notify.json`:
+
+```json
+{
+  "enabled": true,
+  "provider": "wecom",
+  "send_file": true,
+  "bot_name": "tp-radar",
+  "wecom_webhook": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."
+}
+```
+
+Outputs: `out\tp\<course>\<tp>\<course>_<tp>_实验指南.pdf` and the matching
+JSON. State is `data\tp_state.json`; logs are `logs\tp_scan.log`.
+
 ## Scheduling (Windows Task Scheduler)
 
 Schedule rules live in `data\schedule.json`, not in code — change them every semester:
@@ -188,6 +245,12 @@ app/pipeline.py ──► extract.py ──► quality.py ──► analyze.py �
 | `app/llm.py` | OpenAI-compatible client + local config |
 | `app/td_render.py` | LaTeX renderer and compile wrapper |
 | `app/paths.py` | Repo paths in dev; `%APPDATA%\TD Radar` when frozen |
+| `app/tp_canvas.py` | TP module/file discovery, state, signed download |
+| `app/tp_extract.py` | Page-numbered PDF/PPT transcript |
+| `app/tp_analyze.py` | One-call pre-class detection + annotation JSON |
+| `app/tp_render.py` | Original pages + interleaved Chinese annotation pages |
+| `app/tp_pipeline.py` | TP download → extract → analyze → render → push |
+| `app/tp_schedule.py` | Separate daily `TP Radar Daily` task |
 | `packaging/` | PyInstaller build script and notes |
 
 ## Tests
@@ -213,8 +276,13 @@ Tests are offline and do not require a Canvas token or an API key.
 - Canvas course IDs are currently SJTU-specific (`app/canvas.py`).
 - Tectonic is bundled in the exe; its first compile may download the bundle/cache.
 - `--process` wires download to generation for **sujets**; corrigé auto-processing is not enabled.
-- No scheduler, tray, push notification, or OCR/VLM fallback yet.
-- Full-TD generation has not been validated end-to-end; the sample focuses on one exercise.
+- TP Radar scans **files/modules**, not announcements or assignments.
+- TP annotation is text-based; it does not redraw diagrams or add web images.
+- Full-TD generation has been validated on downloaded sujets; TP1–TP3 are still
+  being processed on the first daily run.
+- The packaged executable writes user data to the configured data directory;
+  in this checkout the task deliberately uses the repo `data\` directory to
+  avoid the known AppData write denial on this machine.
 
 ## Build
 
@@ -234,7 +302,9 @@ Outputs:
 - [x] Wire `canvas poll --download` into `pipeline.process_pdf`
 - [x] Bundle Tectonic / portable LaTeX
 - [x] Inno Setup per-user installer, no UAC
-- [ ] Windows Task Scheduler / tray / notifications
+- [x] Windows Task Scheduler / WeCom notifications
+- [x] TP Radar: module scan, original-page annotations, daily 08:00 task
+- [ ] TP control-panel tab and installer toggle for the daily task
 - [ ] Generic Canvas base URL and course config
 - [ ] OCR/VLM fallback for broken text layers
 - [ ] Optional phone push / AI chat / workflow hooks

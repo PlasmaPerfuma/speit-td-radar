@@ -20,6 +20,9 @@ import paths  # noqa: E402
 import pipeline  # noqa: E402
 import scheduler  # noqa: E402
 import td_render  # noqa: E402
+import tp_canvas  # noqa: E402
+import tp_radar  # noqa: E402
+import tp_schedule  # noqa: E402
 
 
 def doctor() -> int:
@@ -87,6 +90,34 @@ def main(argv=None) -> int:
     pg.add_argument("--model", default=None)
     pg.add_argument("--max-tokens", type=int, default=None)
 
+    pgt = sub.add_parser(
+        "generate-text",
+        help="transcribed text -> LLM -> detail PDF (fallback for broken PDF text layers)")
+    pgt.add_argument("--text", required=True)
+    pgt.add_argument("--course", required=True)
+    pgt.add_argument("--td", required=True)
+    pgt.add_argument("--out", default=None)
+    pgt.add_argument("--model", default=None)
+    pgt.add_argument("--max-tokens", type=int, default=None)
+
+    pt = sub.add_parser("tp-scan", help="TP Radar: scan Canvas TP handouts and annotate")
+    pt.add_argument("--no-process", action="store_true")
+    pt.add_argument("--no-notify", action="store_true")
+    pt.add_argument("--download-only", action="store_true")
+    pt.add_argument("--force", action="store_true")
+    pt.add_argument("--only", default="")
+    pt.add_argument("--limit", type=int, default=0)
+
+    pst = sub.add_parser("tp-schedule", help="TP Radar daily scheduled scan")
+    psts = pst.add_subparsers(dest="tp_schedule_cmd", required=True)
+    psts.add_parser("show", help="print the effective TP schedule")
+    psts.add_parser("install", help="create/replace the daily TP task")
+    psts.add_parser("uninstall", help="remove the daily TP task")
+    psts.add_parser("status", help="show task state and next run")
+    psts.add_parser("ensure", help="install only if missing")
+    psts_set = psts.add_parser("set", help="edit daily time")
+    psts_set.add_argument("--time", required=True, help="HH:MM")
+
     ps = sub.add_parser("schedule", help="Windows Task Scheduler integration")
     pss = ps.add_subparsers(dest="schedule_cmd", required=True)
     pss.add_parser("show", help="print the effective schedule config")
@@ -128,6 +159,31 @@ def main(argv=None) -> int:
                                     max_tokens=args.max_tokens)
         print(json.dumps(meta, ensure_ascii=False, indent=2))
         return 0
+    if args.cmd == "generate-text":
+        text = Path(args.text).read_text(encoding="utf-8", errors="replace")
+        meta = pipeline.process_text(text, args.course, args.td,
+                                     out_dir=args.out, model=args.model,
+                                     max_tokens=args.max_tokens,
+                                     source_kind="manual")
+        print(json.dumps(meta, ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "tp-scan":
+        tp_args = ["scan"]
+        if args.no_process:
+            tp_args.append("--no-process")
+        if args.no_notify:
+            tp_args.append("--no-notify")
+        if args.download_only:
+            tp_args.append("--download-only")
+        if args.force:
+            tp_args.append("--force")
+        if args.only:
+            tp_args += ["--only", args.only]
+        if args.limit:
+            tp_args += ["--limit", str(args.limit)]
+        return tp_radar.main(tp_args)
+    if args.cmd == "tp-schedule":
+        return tp_schedule_cmd(args)
     if args.cmd == "schedule":
         return schedule_cmd(args)
     if args.cmd == "notify":
@@ -226,6 +282,41 @@ def notify_cmd(args) -> int:
                          file=file, cfg=cfg)
     print(json.dumps({"file": file, "result": result}, ensure_ascii=False, indent=2))
     return 0
+
+
+def tp_schedule_cmd(args) -> int:
+    cfg = tp_schedule.load()
+    cmd = args.tp_schedule_cmd
+    if cmd == "show":
+        print(json.dumps(cfg, ensure_ascii=False, indent=2))
+        print(f"config file: {tp_schedule.CONFIG_PATH}")
+        return 0
+    if cmd == "set":
+        cfg["time"] = args.time
+        path = tp_schedule.save(cfg)
+        print(json.dumps(cfg, ensure_ascii=False, indent=2))
+        print(f"saved: {path}")
+        print("run `tdradar tp-schedule install` to apply the change")
+        return 0
+    if cmd == "install":
+        print(f"installed: {tp_schedule.install(cfg)}")
+        print(json.dumps(tp_schedule.status(cfg), ensure_ascii=False, indent=2))
+        return 0
+    if cmd == "uninstall":
+        tp_schedule.uninstall(cfg)
+        print("removed")
+        return 0
+    if cmd == "ensure":
+        info = tp_schedule.status(cfg)
+        if info.get("installed"):
+            print(f"already installed: {cfg['task_name']}")
+            return 0
+        print(f"installed: {tp_schedule.install(cfg)}")
+        return 0
+    if cmd == "status":
+        print(json.dumps(tp_schedule.status(cfg), ensure_ascii=False, indent=2))
+        return 0
+    return 2
 
 
 def schedule_cmd(args) -> int:

@@ -27,27 +27,27 @@ def _doc_stem(course: str, td: str) -> str:
     return re.sub(r"\s+", "_", stem).strip("_")
 
 
-def process_pdf(pdf_path: str | Path, course: str, td: str,
-                out_dir: str | Path | None = None,
-                model: str | None = None,
-                max_tokens: int | None = None) -> dict:
-    pdf = Path(pdf_path)
-    out = Path(out_dir) if out_dir else paths.OUT / f"{_slug(course)}_{td.lower()}"
-    out.mkdir(parents=True, exist_ok=True)
-    doc_stem = _doc_stem(course, td)
+def manual_path(course: str, td: str) -> Path:
+    """Optional human/OCR transcription used when the PDF text layer is broken."""
+    return paths.DATA_DIR / "manual" / f"{_slug(course)}_{td.lower()}.txt"
 
-    txt = paths.INBOX / f"{_slug(course)}_{td.lower()}_{pdf.stem}.txt"
-    text = extract(pdf, txt)
+
+def _finish(text: str, course: str, td: str, *, out: Path,
+            model: str | None, max_tokens: int | None,
+            source_pdf: Path | None, source_kind: str) -> dict:
     q = gate(text)
     if not q["good"]:
         raise RuntimeError(f"quality gate failed: {q['reasons']}")
 
     data, raw, usage = analyze(course, td, text, model=model, max_tokens=max_tokens)
-    try:
-        figures.attach(pdf, out, data)
-    except Exception:
-        # Figure extraction must not block text/PDF generation.
-        pass
+    if source_pdf is not None:
+        try:
+            figures.attach(source_pdf, out, data)
+        except Exception:
+            # Figure extraction must not block text/PDF generation.
+            pass
+
+    doc_stem = _doc_stem(course, td)
     (out / "llm_raw.json").write_text(raw, encoding="utf-8")
     (out / f"{doc_stem}.json").write_text(
         json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -57,8 +57,9 @@ def process_pdf(pdf_path: str | Path, course: str, td: str,
 
     notify_result = None
     try:
+        suffix = "（文本回退）" if source_kind == "manual" else ""
         notify_result = notify.send(
-            f"{course} {td} 已生成",
+            f"{course} {td} 已生成{suffix}",
             f"{len(data.get('exercises', []))} 题，{result.get('pages')} 页，"
             f"缺字 {result.get('missing_chars')}",
             file=result.get("pdf"),
@@ -67,7 +68,8 @@ def process_pdf(pdf_path: str | Path, course: str, td: str,
         notify_result = {"error": str(exc)}
 
     meta = {
-        "source_pdf": str(pdf),
+        "source_pdf": str(source_pdf) if source_pdf is not None else None,
+        "source_kind": source_kind,
         "course": course,
         "td": td,
         "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -80,3 +82,41 @@ def process_pdf(pdf_path: str | Path, course: str, td: str,
     (out / "meta.json").write_text(
         json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     return meta
+
+
+def process_text(text: str, course: str, td: str,
+                 out_dir: str | Path | None = None,
+                 model: str | None = None,
+                 max_tokens: int | None = None,
+                 source_pdf: str | Path | None = None,
+                 source_kind: str = "text") -> dict:
+    out = Path(out_dir) if out_dir else paths.OUT / f"{_slug(course)}_{td.lower()}"
+    out.mkdir(parents=True, exist_ok=True)
+    return _finish(text, course, td, out=out, model=model,
+                   max_tokens=max_tokens,
+                   source_pdf=Path(source_pdf) if source_pdf else None,
+                   source_kind=source_kind)
+
+
+def process_pdf(pdf_path: str | Path, course: str, td: str,
+                out_dir: str | Path | None = None,
+                model: str | None = None,
+                max_tokens: int | None = None) -> dict:
+    pdf = Path(pdf_path)
+    out = Path(out_dir) if out_dir else paths.OUT / f"{_slug(course)}_{td.lower()}"
+    out.mkdir(parents=True, exist_ok=True)
+
+    txt = paths.INBOX / f"{_slug(course)}_{td.lower()}_{pdf.stem}.txt"
+    text = extract(pdf, txt)
+    q = gate(text)
+    if not q["good"]:
+        fallback = manual_path(course, td)
+        if fallback.exists():
+            text = fallback.read_text(encoding="utf-8", errors="replace")
+            return _finish(text, course, td, out=out, model=model,
+                           max_tokens=max_tokens, source_pdf=pdf,
+                           source_kind="manual")
+        raise RuntimeError(f"quality gate failed: {q['reasons']}")
+
+    return _finish(text, course, td, out=out, model=model,
+                   max_tokens=max_tokens, source_pdf=pdf, source_kind="pdf")

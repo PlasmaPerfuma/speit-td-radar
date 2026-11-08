@@ -24,7 +24,16 @@ $env:PYTHONPATH = "$root\.tools\pyinstaller"
     --add-binary "tools\tectonic\tectonic.exe;tectonic" `
     --add-data "panel;panel" `
     --hidden-import webview --collect-all webview `
+    --hidden-import pymupdf `
     --paths app --distpath dist --workpath build\pyinstaller `
     app\tdradar.py
 
 Write-Host "Built: $root\dist\tdradar\tdradar.exe"
+Copy-Item (Join-Path $root "run_tp_hidden.vbs") (Join-Path $root "dist\tdradar\run_tp_hidden.vbs") -Force
+
+# Local Authenticode signing is optional but keeps rebuilds free of the
+# "Unknown publisher" prompt on this machine.
+$signer = Join-Path $PSScriptRoot "sign_local.ps1"
+if (Test-Path $signer) {
+    & $signer
+}

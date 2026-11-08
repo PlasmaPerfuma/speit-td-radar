@@ -106,6 +106,35 @@ python app\tdradar.py generate --pdf inbox\canvas\algebre\TD7\Algèbre_TD7_e.pdf
 
 原 PDF 中的位图插图会复制到 `figures/`，并插在题目翻译之后。
 
+## TP Radar（实验讲义）
+
+TP Radar 扫描 Physique (1)/(2) 的 Canvas 模块（因此会包含旧 TP1–TP4），把 `Énoncé_TPn.pdf` 和 `Présentation(PPT)_TPn.pdf` 配对。**原始 PDF 页面完全保留**，在每页原文后插入中文注释页，因此图、章节顺序、老师排版都不变。
+
+一次 LLM 调用同时判断：
+
+- 有没有课前任务（`【有课前任务】` / `【无课前任务】`）；
+- 理论题：翻译、知识点、解答；
+- 软件操作（如 LTspice）：文字操作卡，不依赖网图或 PPT 图；
+- 每页注释和 Protocole 速览卡。
+
+```powershell
+# 只检查/下载，不处理
+python app\tdradar.py tp-scan --download-only --no-notify
+
+# 处理新讲义（自动跳过已处理过的）
+python app\tdradar.py tp-scan
+
+# 只处理一组
+python app\tdradar.py tp-scan --only TP4
+
+# 每天 08:00 的隐藏任务
+python app\tdradar.py tp-schedule show
+python app\tdradar.py tp-schedule install
+python app\tdradar.py tp-schedule status
+```
+
+TP 通知使用单独的 `data\tp_notify.json`（`bot_name: tp-radar`），不占用 TD 的机器人。输出在 `out\tp\<course>\<tp>\<course>_<tp>_实验指南.pdf`，状态在 `data\tp_state.json`。
+
 ## 计划任务（Windows Task Scheduler）
 
 计划规则存在 `data\schedule.json`，不在代码里写死，下学期直接改配置：
@@ -187,6 +216,12 @@ app/pipeline.py ──► extract.py ──► quality.py ──► analyze.py �
 | `app/llm.py` | OpenAI 兼容客户端 + 本地配置 |
 | `app/td_render.py` | LaTeX 渲染与编译封装 |
 | `app/paths.py` | 开发期用 repo 路径；打包后用 `%APPDATA%\TD Radar` |
+| `app/tp_canvas.py` | TP 模块/文件发现、state、签名下载 |
+| `app/tp_extract.py` | 带页码的 PDF/PPT 文本 |
+| `app/tp_analyze.py` | 一次调用完成课前任务判断与注释 JSON |
+| `app/tp_render.py` | 原页保留 + 中文注释页插入 |
+| `app/tp_pipeline.py` | TP 下载 → 提取 → 分析 → 渲染 → 推送 |
+| `app/tp_schedule.py` | 独立的每日 `TP Radar Daily` 任务 |
 | `packaging/` | PyInstaller 构建脚本与说明 |
 
 ## 测试
@@ -212,8 +247,10 @@ python -m unittest discover -s tests -p "test_*.py" -v
 - Canvas 课程 ID 目前硬编码为 SJTU 的（`app/canvas.py`）。
 - Tectonic 已内置到 exe；第一次编译可能下载 bundle/cache。
 - `--process` 已把下载和新 sujet 的生成接起来；corrigé 自动处理尚未开启。
-- 还没有计划任务、托盘、手机推送、OCR/VLM 回退。
-- 整份 TD 的端到端生成还没充分验证；样张主要验证单题。
+- TP Radar 只扫 files/modules，不扫公告、作业截止时间。
+- TP 注释是文字版，不重绘示意图，也不插入网图。
+- 整份 TD 的端到端生成已验证下载的 sujet；TP1–TP3 会在第一次每日任务里处理。
+- 打包版按配置写用户数据；本机因 AppData 写入被拒，计划任务显式使用 repo 的 `data\`。
 
 ## 构建
 
@@ -233,7 +270,9 @@ python -m unittest discover -s tests -p "test_*.py" -v
 - [x] 把 `canvas poll --download` 接进 `pipeline.process_pdf`
 - [x] 内置 Tectonic / 便携 LaTeX
 - [x] Inno Setup per-user 安装包，不弹 UAC
-- [ ] Windows 计划任务 / 托盘 / 通知
+- [x] Windows 计划任务 / 企业微信通知
+- [x] TP Radar：模块扫描、原页注释、每日 08:00 任务
+- [ ] 控制台 TP 页签 / 安装包里的 TP 每日任务开关
 - [ ] 泛化 Canvas base URL 与课程配置
 - [ ] 坏文本层的 OCR/VLM 回退
 - [ ] 可选的手机推送 / AI 对话 / 工作流接口

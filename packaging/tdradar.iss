@@ -28,6 +28,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Files]
 Source: "..\dist\tdradar\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "..\run_panel.vbs"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\run_hidden.vbs"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\run_tp_hidden.vbs"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\data\llm_config.example.json"; DestDir: "{userappdata}\TD Radar"; DestName: "llm_config.json"; Flags: onlyifdoesntexist uninsneveruninstall
 Source: "..\data\canvas_token.example.txt"; DestDir: "{userappdata}\TD Radar"; DestName: "canvas_token.txt"; Flags: onlyifdoesntexist uninsneveruninstall
 Source: "..\data\schedule.example.json"; DestDir: "{userappdata}\TD Radar"; DestName: "schedule.json"; Flags: onlyifdoesntexist uninsneveruninstall
@@ -39,7 +42,7 @@ Name: "runsetup"; Description: "Run first-time setup now"; GroupDescription: "Fi
 
 [Icons]
 Name: "{group}\TD Radar"; Filename: "{app}\tdradar.exe"; Parameters: "doctor"; WorkingDir: "{app}"
-Name: "{group}\TD Radar 控制台"; Filename: "{app}\tdradar.exe"; Parameters: "panel --hide-console"; WorkingDir: "{app}"
+Name: "{group}\TD Radar 控制台"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\run_panel.vbs"""; WorkingDir: "{app}"
 Name: "{userdesktop}\TD Radar"; Filename: "{app}\tdradar.exe"; Parameters: "doctor"; WorkingDir: "{app}"
 
 [Run]

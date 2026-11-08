@@ -6,13 +6,12 @@ title TD Radar Control Panel
 set "INSTALLED=%LOCALAPPDATA%\Programs\TD Radar\tdradar.exe"
 
 if exist "%~dp0dist\tdradar\tdradar.exe" (
-    set "TD_RADAR_DATA=%~dp0data"
-    start "" /min "%~dp0dist\tdradar\tdradar.exe" panel --hide-console
+    wscript "%~dp0run_panel.vbs"
     exit /b 0
 )
 
 if exist "%INSTALLED%" (
-    start "" /min "%INSTALLED%" panel --hide-console
+    wscript "%~dp0run_panel.vbs"
     exit /b 0
 )
 
