@@ -23,9 +23,10 @@ QUALITY_GATE_ENFORCE = False
 # Deterministic statement guard: catches formula changes such as an invented
 # sqrt in a misread two-column PDF.  It is local and fully automatic.
 STATEMENT_GUARD_ENFORCE = True
-# The user explicitly does not want source-question images in the generated
-# revision PDF; figures made layout noisy and added no study value.
-ATTACH_SOURCE_FIGURES = False
+# Do not insert screenshots of the text statement.  Genuine diagrams,
+# circuits and other explanatory source figures are still useful and must
+# remain in the revision PDF.
+ATTACH_SOURCE_FIGURES = True
 
 
 def _slug(text: str) -> str:

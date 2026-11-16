@@ -105,7 +105,7 @@ Outputs go to `out\<course>_<td>\`:
 - `validation.json`（本地 statement 校验结果）
 - `meta.json`
 
-Source-question images are deliberately **not** inserted into the generated revision PDF; they made the layout noisy and added no study value. The local statement guard checks the generated statement against the source PDF's function vocabulary, and automatically retries once with column-aware source text if a formula looks invented. It never asks for manual verification.
+Screenshots of the text statement are deliberately **not** inserted into the generated revision PDF. Genuine source diagrams, circuits and other explanatory figures are still extracted and inserted at the corresponding question. The local statement guard checks the generated statement against the source PDF's function vocabulary, and automatically retries once with column-aware source text if a formula looks invented. It never asks for manual verification.
 
 ### Broken PDF text layer fallback
 

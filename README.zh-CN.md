@@ -105,7 +105,7 @@ python app\tdradar.py generate --pdf inbox\canvas\algebre\TD7\Algèbre_TD7_e.pdf
 - `validation.json`（本地题目校验结果）
 - `meta.json`
 
-生成稿**不再插入原题图片**，避免排版被截图打断。本地 statement guard 会把生成题干与原 PDF 的函数词表做确定性比对；若发现疑似编造的公式，自动用按栏抽取的原文重试一次，不进入人工校对。
+生成稿**不插入原题的文字题干截图**；原题中的示意图、电路图等真正需要解释的图片仍会提取并插到对应题目。本地 statement guard 会把生成题干与原 PDF 的函数词表做确定性比对；若发现疑似编造的公式，自动用按栏抽取的原文重试一次，不进入人工校对。
 
 ## TP Radar（实验讲义）
 
