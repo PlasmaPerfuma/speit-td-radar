@@ -102,9 +102,10 @@ Outputs go to `out\<course>_<td>\`:
 - `llm_raw.json`
 - `td_detail.json`
 - `Algèbre_I_TD7_解答.pdf`（subject + TD + 解答）
+- `validation.json`（本地 statement 校验结果）
 - `meta.json`
 
-Embedded raster figures from the original PDF are copied into `figures/` and inserted after the translated statement.
+Source-question images are deliberately **not** inserted into the generated revision PDF; they made the layout noisy and added no study value. The local statement guard checks the generated statement against the source PDF's function vocabulary, and automatically retries once with column-aware source text if a formula looks invented. It never asks for manual verification.
 
 ### Broken PDF text layer fallback
 

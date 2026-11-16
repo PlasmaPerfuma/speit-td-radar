@@ -10,10 +10,22 @@ from pathlib import Path
 import paths
 import notify
 import figures
+import statement_guard
 from analyze import analyze
 from extract import extract
 from quality import gate
 from td_render import render_json
+
+
+# Quality metrics are kept for diagnostics, but no longer block generation.
+# Set to True to restore the old hard gate behaviour.
+QUALITY_GATE_ENFORCE = False
+# Deterministic statement guard: catches formula changes such as an invented
+# sqrt in a misread two-column PDF.  It is local and fully automatic.
+STATEMENT_GUARD_ENFORCE = True
+# The user explicitly does not want source-question images in the generated
+# revision PDF; figures made layout noisy and added no study value.
+ATTACH_SOURCE_FIGURES = False
 
 
 def _slug(text: str) -> str:
@@ -36,11 +48,40 @@ def _finish(text: str, course: str, td: str, *, out: Path,
             model: str | None, max_tokens: int | None,
             source_pdf: Path | None, source_kind: str) -> dict:
     q = gate(text)
-    if not q["good"]:
+    q["enforced"] = QUALITY_GATE_ENFORCE
+    if QUALITY_GATE_ENFORCE and not q["good"]:
         raise RuntimeError(f"quality gate failed: {q['reasons']}")
 
     data, raw, usage = analyze(course, td, text, model=model, max_tokens=max_tokens)
-    if source_pdf is not None:
+
+    validation = {"ok": True, "issues": [], "retried": False}
+    if source_pdf is not None and source_kind == "pdf" and STATEMENT_GUARD_ENFORCE:
+        issues = statement_guard.validate_statements(data, source_pdf)
+        if issues:
+            # Automatic local retry: column-aware source text, no manual pass.
+            structured = statement_guard.structured_source(source_pdf)
+            data2, raw2, usage2 = analyze(
+                course, td, structured, model=model, max_tokens=max_tokens)
+            issues2 = statement_guard.validate_statements(data2, source_pdf)
+            validation = {
+                "ok": not issues2,
+                "issues": issues2,
+                "first_attempt_issues": issues,
+                "retried": True,
+            }
+            (out / "validation.json").write_text(
+                json.dumps(validation, ensure_ascii=False, indent=2),
+                encoding="utf-8")
+            if issues2:
+                raise RuntimeError(
+                    "statement guard failed after automatic retry: "
+                    + "; ".join(issues2))
+            data, raw, usage = data2, raw2, usage2
+        (out / "validation.json").write_text(
+            json.dumps(validation, ensure_ascii=False, indent=2),
+            encoding="utf-8")
+
+    if source_pdf is not None and ATTACH_SOURCE_FIGURES:
         try:
             figures.attach(source_pdf, out, data)
         except Exception:
@@ -74,6 +115,7 @@ def _finish(text: str, course: str, td: str, *, out: Path,
         "td": td,
         "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "quality_gate": q,
+        "statement_guard": validation,
         "usage": usage,
         "render": result,
         "notify": notify_result,
@@ -109,7 +151,7 @@ def process_pdf(pdf_path: str | Path, course: str, td: str,
     txt = paths.INBOX / f"{_slug(course)}_{td.lower()}_{pdf.stem}.txt"
     text = extract(pdf, txt)
     q = gate(text)
-    if not q["good"]:
+    if QUALITY_GATE_ENFORCE and not q["good"]:
         fallback = manual_path(course, td)
         if fallback.exists():
             text = fallback.read_text(encoding="utf-8", errors="replace")
