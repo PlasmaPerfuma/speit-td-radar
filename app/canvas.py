@@ -189,6 +189,50 @@ def download(f: dict) -> Path:
     return target
 
 
+RETRY_BASE_SECONDS = 300
+RETRY_MAX_SECONDS = 6 * 3600
+
+
+def _retry_delay(attempts: int) -> int:
+    """Exponential backoff for a failed local/PDF attempt.
+
+    A render or figure failure must not trigger a full pipeline every polling
+    interval.  The analysis cache already avoids paid LLM calls; this delay
+    also avoids spending CPU and log noise on an unfixable file.
+    """
+    return min(RETRY_MAX_SECONDS, RETRY_BASE_SECONDS * (2 ** max(0, attempts - 1)))
+
+
+def _retry_waiting(entry: dict | None) -> bool:
+    if not entry:
+        return False
+    try:
+        return float(entry.get("next_attempt_ts") or 0) > time.time()
+    except (TypeError, ValueError):
+        return False
+
+
+def _mark_failure(entry: dict, exc: Exception) -> None:
+    attempts = int(entry.get("process_attempts") or 0) + 1
+    entry.update({
+        "processed": False,
+        "process_error": str(exc)[:500],
+        "process_attempts": attempts,
+        "next_attempt_ts": time.time() + _retry_delay(attempts),
+    })
+
+
+def _mark_success(entry: dict, meta: dict) -> None:
+    entry.update({
+        "processed": True,
+        "processed_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "output_path": meta.get("render", {}).get("pdf"),
+        "process_error": None,
+        "process_attempts": 0,
+        "next_attempt_ts": None,
+    })
+
+
 def run_once(download_new: bool = False, bootstrap: bool = False,
              force: bool = False, process_new: bool = False) -> list[dict]:
     lock = RunLock("canvas_poll")
@@ -279,6 +323,9 @@ def _run_once_locked(download_new: bool = False, bootstrap: bool = False,
                 already_done = bool(old and old.get("processed") and not file_changed and not force)
                 if already_done:
                     continue
+                if _retry_waiting(old):
+                    log(f"retry postponed {f['name']}: next attempt after backoff")
+                    continue
                 log(f"process {COURSES[cid][1]} {f['td']} {path}")
                 try:
                     meta = pipeline.process_pdf(path, COURSES[cid][1], f["td"])
@@ -287,12 +334,7 @@ def _run_once_locked(download_new: bool = False, bootstrap: bool = False,
                         "td": f["td"], "kind": f["kind"], "updated_at": f["updated_at"],
                         "downloaded": True, "baseline": False, "path": str(path),
                     })
-                    entry.update({
-                        "processed": True,
-                        "processed_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                        "output_path": meta.get("render", {}).get("pdf"),
-                        "process_error": None,
-                    })
+                    _mark_success(entry, meta)
                     state_dirty = True
                     log(f"processed -> {entry['output_path']}")
                 except Exception as exc:  # noqa: BLE001
@@ -301,12 +343,10 @@ def _run_once_locked(download_new: bool = False, bootstrap: bool = False,
                         "td": f["td"], "kind": f["kind"], "updated_at": f["updated_at"],
                         "downloaded": True, "baseline": False, "path": str(path),
                     })
-                    entry.update({
-                        "processed": False,
-                        "process_error": str(exc)[:500],
-                    })
+                    _mark_failure(entry, exc)
                     state_dirty = True
-                    log(f"process failed {f['name']}: {exc}")
+                    log(f"process failed {f['name']}: {exc}; "
+                        f"retry #{entry['process_attempts']} after backoff")
 
     if state_dirty:
         save_state(state)
@@ -348,15 +388,12 @@ def cmd_download(args) -> int:
         if getattr(args, "process", False) and f["kind"] == "sujet":
             try:
                 meta = pipeline.process_pdf(target, COURSES[f["course_id"]][1], f["td"])
-                entry.update({
-                    "processed": True,
-                    "processed_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                    "output_path": meta.get("render", {}).get("pdf"),
-                })
+                _mark_success(entry, meta)
                 log(f"processed -> {entry['output_path']}")
             except Exception as exc:  # noqa: BLE001
-                entry["process_error"] = str(exc)[:500]
-                log(f"process failed {f['name']}: {exc}")
+                _mark_failure(entry, exc)
+                log(f"process failed {f['name']}: {exc}; "
+                    f"retry #{entry['process_attempts']} after backoff")
         state["files"][f"{f['course_id']}:{f['id']}"] = entry
     save_state(state)
     return 0

@@ -18,6 +18,7 @@ import subprocess
 from pathlib import Path
 
 import paths
+from td_figure_audit import require_figures
 
 _BUNDLED_TECTONIC = [
     paths.RESOURCE_DIR / "tectonic" / "tectonic.exe",
@@ -87,6 +88,7 @@ def text_escape(text: str) -> str:
     for symbol, latex in {
         "∈": r"$\in$", "≤": r"$\le$", "≥": r"$\ge$",
         "≠": r"$\ne$", "→": r"$\to$", "∞": r"$\infty$",
+        "≪": r"$\ll$", "≫": r"$\gg$",
         "⊂": r"$\subset$", "⊃": r"$\supset$", "⊕": r"$\oplus$",
         "∩": r"$\cap$", "∪": r"$\cup$", "∅": r"$\varnothing$",
         "⇒": r"$\Rightarrow$", "⇔": r"$\Leftrightarrow$",
@@ -96,12 +98,19 @@ def text_escape(text: str) -> str:
 
 
 def rich(text: str) -> str:
-    text = str(text or "")
+    text = str(text or "").replace("\r", " ").replace("\n", " ")
     out: list[str] = []
     end = 0
     for match in TOKEN.finditer(text):
         out.append(text_escape(text[end:match.start()]))
-        out.append(match.group(1))
+        math = match.group(1).replace("\r", " ").replace("\n", " ")
+        # Never let text-mode glyph commands into math mode.  A source
+        # apostrophe may already have been escaped before tokenizing.
+        math = math.replace(r"\textquotesingle{}", "'")
+        # XeTeX/xeCJK may route an ASCII apostrophe in math through a text
+        # glyph.  Turning it into an explicit prime keeps `$R'$` safe.
+        math = re.sub(r"(?<=[A-Za-z])'", r"^{\\prime}", math)
+        out.append(math)
         end = match.end()
     out.append(text_escape(text[end:]))
     return "".join(out)
@@ -153,6 +162,18 @@ def _solution_lines(steps: list) -> list[str]:
                     tex = block.get("tex", "")
                     if tex:
                         out.append(r"\tdformula{" + formula_tex(tex) + "}")
+                elif kind == "figure":
+                    path = Path(block.get("path", ""))
+                    if path.is_file():
+                        out.append(r"\begin{center}")
+                        fw = float(block.get("width", 0.94))
+                        fh = float(block.get("height", 0.42))
+                        out.append(
+                            rf"\includegraphics[width={fw:.2f}\linewidth,height={fh:.2f}\textheight,"
+                            r"keepaspectratio]{\detokenize{" + path.as_posix() + r"}}")
+                        if block.get("caption"):
+                            out.append(r"\\[.5mm]{\small\normalfont " + zh(block["caption"]) + r"}")
+                        out.append(r"\end{center}")
                 else:
                     fr = block.get("fr", "")
                     zh_text = block.get("zh", "")
@@ -198,7 +219,7 @@ def build_latex(data: dict) -> str:
                 r"\includegraphics[width=.88\linewidth,height=.36\textheight,"
                 r"keepaspectratio]{\detokenize{" + path.as_posix() + r"}}")
             if fig.get("caption"):
-                lines.append(r"\\[.5mm]{\small " + zh(fig["caption"]) + r"}")
+                lines.append(r"\\[.5mm]{\small\normalfont " + zh(fig["caption"]) + r"}")
             lines.append(r"\end{center}")
 
         if exercise.get("knowledge"):
@@ -292,7 +313,10 @@ def compile_tex(tex: Path, pdf: Path) -> dict:
     pdf.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(build / "study.pdf", pdf)
     log = (build / "study.log").read_text(encoding="utf-8", errors="replace")
-    missing = log.count("Missing character")
+    # A literal newline inside text mode is reported by XeTeX as a missing
+    # U+000A glyph; it is not a visible missing character, so keep the metric
+    # meaningful while still counting real glyphs.
+    missing = max(0, log.count("Missing character") - log.count("U+000A"))
     match = re.search(r"Output written on .*?\((\d+) pages?", log)
     pages = int(match.group(1)) if match else None
     return {"pdf": str(pdf), "pages": pages, "missing_chars": missing, "engine": LATEX_ENGINE}
@@ -300,6 +324,7 @@ def compile_tex(tex: Path, pdf: Path) -> dict:
 
 def render_json(json_path: Path, pdf_path: Path, tex_path: Path | None = None) -> dict:
     data = json.loads(Path(json_path).read_text(encoding="utf-8"))
+    require_figures(data)
     tex_path = Path(tex_path) if tex_path else Path(pdf_path).with_suffix(".tex")
     tex_path.write_text(build_latex(data), encoding="utf-8")
     return compile_tex(tex_path, Path(pdf_path))
