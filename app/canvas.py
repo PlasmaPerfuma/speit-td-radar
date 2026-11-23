@@ -21,6 +21,7 @@ from pathlib import Path
 
 import paths
 import pipeline
+from runlock import RunLock
 
 BASE = "https://oc.sjtu.edu.cn/api/v1"
 COURSES = {
@@ -87,11 +88,39 @@ def match_file(name: str) -> tuple[str, str] | None:
     if m:
         suffix = m.group(2).lower()
         return f"TD{m.group(1)}", "corrige" if "cor" in suffix else "sujet"
+    # Séries publishes "TD-10.pdf" (number after the hyphen, no title).
+    m = re.match(r"^TD[-_](\d+)\.pdf$", n, re.I)
+    if m:
+        return f"TD{m.group(1)}", "sujet"
     return None
 
 
 def discover(course_id: int) -> list[dict]:
     files = api_get(f"/courses/{course_id}/files?per_page=100&sort=updated_at&order=desc")
+    # Canvas can publish a file in a module while omitting it from the course
+    # Files listing (observed for Séries TD-10).  Merge module File items so a
+    # module-only handout is still discovered, without duplicating normal files.
+    seen = {f.get("id") for f in files}
+    try:
+        modules = api_get(f"/courses/{course_id}/modules?include[]=items&per_page=100")
+        for module in modules:
+            for item in module.get("items", []) or []:
+                if item.get("type") != "File":
+                    continue
+                fid = item.get("content_id")
+                if not fid or fid in seen:
+                    continue
+                try:
+                    detail = api_get(f"/files/{fid}")
+                except Exception:
+                    continue
+                if not isinstance(detail, dict) or "display_name" not in detail:
+                    continue
+                files.append(detail)
+                seen.add(fid)
+    except Exception:
+        # The Files API is still authoritative if modules are unavailable.
+        pass
     out = []
     for f in files:
         name = str(f.get("display_name") or f.get("filename") or "")
@@ -162,6 +191,19 @@ def download(f: dict) -> Path:
 
 def run_once(download_new: bool = False, bootstrap: bool = False,
              force: bool = False, process_new: bool = False) -> list[dict]:
+    lock = RunLock("canvas_poll")
+    if not lock.acquire():
+        log("another poll is already running; skip")
+        return []
+    try:
+        return _run_once_locked(download_new=download_new, bootstrap=bootstrap,
+                                force=force, process_new=process_new)
+    finally:
+        lock.release()
+
+
+def _run_once_locked(download_new: bool = False, bootstrap: bool = False,
+                     force: bool = False, process_new: bool = False) -> list[dict]:
     state = load_state()
     state_dirty = False
     new_items = []

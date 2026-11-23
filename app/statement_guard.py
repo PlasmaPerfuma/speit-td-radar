@@ -18,7 +18,7 @@ _FUNCS = (
     "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh",
 )
 _FUNC_RE = re.compile(r"\\?(" + "|".join(_FUNCS) + r")(?![A-Za-z])", re.I)
-_ITEM_RE = re.compile(r"^\s*(\d+)[.)]\s+")
+_ITEM_RE = re.compile(r"^\s*(\d+)[.)](?:\s+|$)")
 _EX_RE = re.compile(r"^\s*Exercice\s+(\d+)\b", re.I)
 _NO_RE = re.compile(r"^\s*Exercice\s+(\d+)(?:\.(\d+))?\b", re.I)
 
@@ -52,14 +52,23 @@ def source_items(pdf: str | Path) -> tuple[dict[tuple[int, int], str], dict[int,
 
     def flush() -> None:
         nonlocal buf
-        if ex is not None and item is not None and buf:
-            items[(ex, item)] = "\n".join(buf)
-            whole[ex] = whole.get(ex, "") + "\n" + "\n".join(buf)
+        if ex is not None and buf:
+            text = "\n".join(buf)
+            if item is not None:
+                items[(ex, item)] = text
+            whole[ex] = whole.get(ex, "") + "\n" + text
         buf = []
 
+    pending_ex = False
     for _page, _col, _y, _x, text in _blocks(Path(pdf)):
         # A block can contain several lines (often a heading + a sentence).
         for line in text.splitlines():
+            if line.strip() == "Exercice":
+                pending_ex = True
+                continue
+            if pending_ex:
+                line = "Exercice " + line.strip()
+                pending_ex = False
             m = _EX_RE.match(line)
             if m:
                 flush()
@@ -79,6 +88,9 @@ def source_items(pdf: str | Path) -> tuple[dict[tuple[int, int], str], dict[int,
 
 def _norm(s: str) -> str:
     s = s.replace("√", " sqrt ")
+    # Canvas/pdfTeX extraction often turns a radical into a bare "?" before a
+    # variable or bracket; treat that as sqrt too.
+    s = re.sub(r"\?(?=[A-Za-z(])", " sqrt ", s)
     s = re.sub(r"\\(?:left|right|,|;|!|quad|qquad)", " ", s)
     return re.sub(r"\s+", " ", s).casefold()
 
@@ -115,8 +127,11 @@ def validate_statements(data: dict, pdf: str | Path) -> list[str]:
             issues.append(f"{no}: no matching source item")
             continue
         stmt = str(ex.get("statement_fr") or "")
-        # Missing function vocabulary: generated math uses a function absent from source.
-        missing = sorted(_funcs(stmt) - _funcs(src))
+        # Missing function vocabulary: generated math uses a function absent
+        # from source.  If the source exercise has no recognizable function at
+        # all, extraction is too weak to judge; skip instead of false-blocking.
+        source_funcs = _funcs(src)
+        missing = sorted(_funcs(stmt) - source_funcs) if source_funcs else []
         if missing:
             issues.append(f"{no}: generated functions not in source: {', '.join(missing)}")
         # Numeric literals are deliberately not compared here: column-aware

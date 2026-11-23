@@ -12,6 +12,19 @@ sys.path.insert(0, str(ROOT / "app"))
 import canvas  # noqa: E402
 
 
+class _FakeLock:
+    """In-memory lock so the test never competes with a real running poll."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def acquire(self) -> bool:
+        return True
+
+    def release(self) -> None:
+        return None
+
+
 class CanvasProcessTest(unittest.TestCase):
     def test_download_then_process_marks_state(self) -> None:
         fake = {
@@ -33,6 +46,7 @@ class CanvasProcessTest(unittest.TestCase):
             pdf.write_bytes(b"%PDF-1.4\n")
             state_path = tmp_path / "state.json"
             with patch.object(canvas.paths, "STATE", state_path), \
+                 patch.object(canvas, "RunLock", _FakeLock), \
                  patch.object(canvas, "discover", side_effect=lambda cid: [fake] if cid == 95175 else []), \
                  patch.object(canvas, "download", return_value=pdf), \
                  patch.object(canvas.pipeline, "process_pdf",
