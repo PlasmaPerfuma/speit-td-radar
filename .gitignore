@@ -47,3 +47,11 @@ tests/try_*.py
 tests/debug_llm.py
 tests/tiny_models.py
 tests/test_gate.py
+
+# scratch / archives / local-only
+tmp*/
+_tmp/
+tools/
+assets/
+tests/_*.py
+tests/inspect_*.py

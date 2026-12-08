@@ -35,12 +35,27 @@ with tempfile.TemporaryDirectory() as td:
     assert audit(make_data(str(image))) == []
     problems = audit(make_data(None))
     assert len(problems) == 1 and "4.3" in problems[0]["exercise"]
+
+    # Advisory (default): render anyway, but leave a visible placeholder note.
+    import os
+    os.environ.pop("TD_RADAR_FIGURE_GATE", None)
+    advisory = make_data(None)
+    require_figures(advisory)
+    notes = [b for b in advisory["exercises"][0]["subquestions"][0]["solution"][-1]["blocks"]
+             if b.get("type") == "text" and "没有生成示意图" in (b.get("zh") or "")]
+    assert notes, advisory
+
+    # Strict: a missing drawing blocks the render.
+    os.environ["TD_RADAR_FIGURE_GATE"] = "strict"
     try:
-        require_figures(make_data(None))
-    except RuntimeError as exc:
-        assert "阻止渲染" in str(exc)
-    else:
-        raise AssertionError("missing figure should block rendering")
+        try:
+            require_figures(make_data(None))
+        except RuntimeError as exc:
+            assert "阻止渲染" in str(exc)
+        else:
+            raise AssertionError("missing figure should block rendering in strict mode")
+    finally:
+        os.environ.pop("TD_RADAR_FIGURE_GATE", None)
 
     # A false marker must not be guessed from the wording.
     assert audit(make_data(None, marked=False)) == []

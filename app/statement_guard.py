@@ -19,7 +19,13 @@ _FUNCS = (
 )
 _FUNC_RE = re.compile(r"\\?(" + "|".join(_FUNCS) + r")(?![A-Za-z])", re.I)
 _ITEM_RE = re.compile(r"^\s*(\d+)[.)](?:\s+|$)")
-_EX_RE = re.compile(r"^\s*Exercice\s+(\d+)\b", re.I)
+_EX_RE = re.compile(r"^\s*Exercice\s+(\d+)(?:\.(\d+))?\b", re.I)
+# Some handouts do not print the word "Exercice" at all: the heading is just
+# "5.1. Entraˆınement au calcul ...".  Physique 1 TD5 is written that way, so
+# without this pattern every exercise reported "no matching source item".
+# Two-level numbering is required, otherwise the numbered sub-questions
+# ("1. Faites un schéma") would be read as exercise headings.
+_EX2_RE = re.compile(r"^\s*(\d+)\.(\d+)\.\s+\S")
 _NO_RE = re.compile(r"^\s*Exercice\s+(\d+)(?:\.(\d+))?\b", re.I)
 
 
@@ -42,11 +48,18 @@ def _blocks(pdf: Path) -> list[tuple[int, str, float, float, str]]:
     return out
 
 
-def source_items(pdf: str | Path) -> tuple[dict[tuple[int, int], str], dict[int, str]]:
-    """Map (exercise, item) -> source text and exercise -> all item text."""
+def source_items(pdf: str | Path) -> tuple[dict[tuple[int, int], str],
+                                        dict[tuple[int, int | None], str]]:
+    """Map (exercise, item) -> source text and exercise -> all item text.
+
+    The second dict is keyed by (major, minor) for a single exercise and by
+    (major, None) for everything filed under that major number, so both the
+    "Exercice 7" and the "5.1." heading styles resolve.
+    """
     items: dict[tuple[int, int], str] = {}
-    whole: dict[int, str] = {}
+    whole: dict[tuple[int, int | None], str] = {}
     ex: int | None = None
+    minor: int | None = None
     item: int | None = None
     buf: list[str] = []
 
@@ -56,7 +69,8 @@ def source_items(pdf: str | Path) -> tuple[dict[tuple[int, int], str], dict[int,
             text = "\n".join(buf)
             if item is not None:
                 items[(ex, item)] = text
-            whole[ex] = whole.get(ex, "") + "\n" + text
+            whole[(ex, minor)] = whole.get((ex, minor), "") + "\n" + text
+            whole[(ex, None)] = whole.get((ex, None), "") + "\n" + text
         buf = []
 
     pending_ex = False
@@ -72,7 +86,14 @@ def source_items(pdf: str | Path) -> tuple[dict[tuple[int, int], str], dict[int,
             m = _EX_RE.match(line)
             if m:
                 flush()
-                ex, item = int(m.group(1)), None
+                ex = int(m.group(1))
+                minor = int(m.group(2)) if m.group(2) else None
+                item = None
+                continue
+            m = _EX2_RE.match(line)
+            if m:
+                flush()
+                ex, minor, item = int(m.group(1)), int(m.group(2)), None
                 continue
             m = _ITEM_RE.match(line)
             if m and ex is not None:
@@ -120,7 +141,7 @@ def validate_statements(data: dict, pdf: str | Path) -> list[str]:
         # often sorted just above their numbered line, so item slicing would
         # drop the actual integrand.  Function vocabulary per exercise is
         # stable enough to catch invented sqrt/ln/sin without false positives.
-        src = whole.get(major, "")
+        src = whole.get((major, minor)) or whole.get((major, None)) or ""
         if not src and minor is not None:
             src = items.get((major, minor), "")
         if not src:

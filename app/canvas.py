@@ -222,6 +222,25 @@ def _mark_failure(entry: dict, exc: Exception) -> None:
     })
 
 
+def _notify_failure(entry: dict, exc: Exception, label: str, td: str, name: str) -> None:
+    """Push a failure once per attempt series.
+
+    A failed render used to exist only in the log: the TD simply never arrived
+    and nothing said so (Algèbre TD13, 2026-12-08).  The push is text-only and
+    fires on the first failure of an episode; the retry loop stays quiet so a
+    broken file cannot spam the phone every 15 minutes.
+    """
+    if int(entry.get("process_attempts") or 0) != 1:
+        return
+    try:
+        import notify
+        notify.send(f"{label} {td} 生成失败",
+                    f"{name}\n{str(exc)[:200]}\n\n会自动重试；修好后可手动 --force 重跑。")
+        log(f"failure notified for {name}")
+    except Exception as notify_exc:  # noqa: BLE001
+        log(f"failure notification failed: {notify_exc}")
+
+
 def _mark_success(entry: dict, meta: dict) -> None:
     entry.update({
         "processed": True,
@@ -347,6 +366,7 @@ def _run_once_locked(download_new: bool = False, bootstrap: bool = False,
                     state_dirty = True
                     log(f"process failed {f['name']}: {exc}; "
                         f"retry #{entry['process_attempts']} after backoff")
+                    _notify_failure(entry, exc, COURSES[cid][1], f["td"], f["name"])
 
     if state_dirty:
         save_state(state)
@@ -394,6 +414,7 @@ def cmd_download(args) -> int:
                 _mark_failure(entry, exc)
                 log(f"process failed {f['name']}: {exc}; "
                     f"retry #{entry['process_attempts']} after backoff")
+                _notify_failure(entry, exc, COURSES[f["course_id"]][1], f["td"], f["name"])
         state["files"][f"{f['course_id']}:{f['id']}"] = entry
     save_state(state)
     return 0

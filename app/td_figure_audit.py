@@ -9,6 +9,7 @@ pushed silently to the phone.
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -70,9 +71,44 @@ def audit(data: dict, *, legacy: bool = False) -> list[dict]:
     return missing
 
 
+PLACEHOLDER_ZH = ("（本题要求作图：自动版本没有生成示意图，"
+                  "请对照原题配图或自行补画。）")
+
+
+def _placeholder(item: dict) -> None:
+    solution = item.get("solution")
+    if not isinstance(solution, list):
+        solution = []
+        item["solution"] = solution
+    step = solution[-1] if solution and isinstance(solution[-1], dict) else None
+    if step is None:
+        step = {"blocks": []}
+        solution.append(step)
+    blocks = step.setdefault("blocks", [])
+    blocks.append({
+        "type": "text",
+        "fr": "Figure non reproduite automatiquement.",
+        "zh": PLACEHOLDER_ZH,
+    })
+
+
 def require_figures(data: dict) -> None:
     problems = audit(data)
     if not problems:
+        return
+    if os.environ.get("TD_RADAR_FIGURE_GATE", "advisory").lower() != "strict":
+        # Advisory mode: a missing drawing must not cost the whole document.
+        # Insert a visible note instead of a silent gap, and log it loudly so
+        # the PDF still says "this figure was not produced".
+        for exercise in data.get("exercises", []):
+            subs = exercise.get("subquestions") or []
+            targets = subs if subs else [exercise]
+            for item in targets:
+                label = item.get("label_fr") or item.get("label_zh") or ""
+                if _required(item, label, legacy=False) and not _figure_blocks(item.get("solution")):
+                    _placeholder(item)
+        print(f"[render] figure gate advisory: {len(problems)} question(s) "
+              f"rendered with a placeholder note", flush=True)
         return
     lines = ["作图题缺少解答图，已阻止渲染/推送："]
     for p in problems:

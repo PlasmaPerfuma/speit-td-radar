@@ -24,6 +24,7 @@ from pathlib import Path
 import canvas
 import paths
 import tp_pipeline
+from runlock import RunLock
 
 COURSES = {
     95166: ("physique1", "Physique (1)"),
@@ -224,6 +225,19 @@ def _signature(g: dict) -> str:
 
 def scan(process: bool = True, notify: bool = True, force: bool = False,
          only: str = "", limit: int = 0, download_only: bool = False) -> list[dict]:
+    lock = RunLock("tp_scan")
+    if not lock.acquire():
+        log("another TP scan is already running; skip")
+        return []
+    try:
+        return _scan_locked(process=process, notify=notify, force=force,
+                            only=only, limit=limit, download_only=download_only)
+    finally:
+        lock.release()
+
+
+def _scan_locked(process: bool = True, notify: bool = True, force: bool = False,
+                 only: str = "", limit: int = 0, download_only: bool = False) -> list[dict]:
     groups = discover()
     keys = sorted(groups, key=lambda k: (groups[k]["course"], groups[k]["tp"]))
     if only:

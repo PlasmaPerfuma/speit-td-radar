@@ -9,7 +9,8 @@ Fill `td-radar/data/llm_config.json` (never commit/paste the key):
   "model": "your-model",
   "max_tokens": 8000,
   "timeout": 180,
-  "reasoning_effort": null
+  "reasoning_effort": null,
+  "fallbacks": ["deepseek/deepseek-flash"]
 }
 
 If the config is absent/placeholder, fall back to the DSH modian provider.
@@ -57,6 +58,14 @@ DEFAULT_REASONING = CFG.get("reasoning_effort") if HAS_CONFIG else "none"
 if DEFAULT_REASONING in PLACEHOLDERS:
     DEFAULT_REASONING = None
 
+# Optional: let a gateway (e.g. Bifrost) fall back to another provider/model when
+# the primary one rate-limits or runs out of quota. Only forwarded when set, so
+# pointing base_url at an upstream directly keeps the request untouched.
+FALLBACKS = CFG.get("fallbacks") or []
+if isinstance(FALLBACKS, str):
+    FALLBACKS = [FALLBACKS]
+FALLBACKS = [str(item).strip() for item in FALLBACKS if str(item).strip()]
+
 
 def api_key() -> str:
     key = str(CFG.get("api_key") or "").strip()
@@ -96,6 +105,8 @@ def chat(messages: list[dict], model: str | None = None,
         payload["response_format"] = response_format
     if effort:
         payload["reasoning_effort"] = effort
+    if FALLBACKS:
+        payload["fallbacks"] = FALLBACKS
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     headers = {
         "Content-Type": "application/json",

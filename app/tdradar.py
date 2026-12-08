@@ -89,6 +89,8 @@ def main(argv=None) -> int:
     pg.add_argument("--out", default=None)
     pg.add_argument("--model", default=None)
     pg.add_argument("--max-tokens", type=int, default=None)
+    pg.add_argument("--no-notify", action="store_true",
+                    help="render only; do not push to WeCom")
 
     pgt = sub.add_parser(
         "generate-text",
@@ -99,6 +101,15 @@ def main(argv=None) -> int:
     pgt.add_argument("--out", default=None)
     pgt.add_argument("--model", default=None)
     pgt.add_argument("--max-tokens", type=int, default=None)
+
+    pck = sub.add_parser("check", help="dry-run: how a PDF is read and split (no LLM)")
+    pck.add_argument("--pdf", required=True)
+    pck.add_argument("--json", action="store_true", help="dump the full report as JSON")
+    pck.add_argument("--review", nargs="?", const="", default=None,
+                     help="crop every exercise and transcribe it from the image; "
+                          "write review.md + exN.png into the given dir")
+    pck.add_argument("--model", default=None)
+    pck.add_argument("--td", default="", help="handout name shown to the transcriber")
 
     pt = sub.add_parser("tp-scan", help="TP Radar: scan Canvas TP handouts and annotate")
     pt.add_argument("--no-process", action="store_true")
@@ -141,6 +152,18 @@ def main(argv=None) -> int:
     pnt = pns.add_parser("test", help="send a test text (+ optional PDF)")
     pnt.add_argument("--file", default=None, help="PDF to attach; default: latest td_detail.pdf")
 
+    pcw = sub.add_parser("courseware", help="local Canvas courseware library")
+    pcws = pcw.add_subparsers(dest="courseware_cmd", required=True)
+    pcws_sync = pcws.add_parser("sync", help="download and index all PDF/PPT of a course")
+    pcws_sync.add_argument("--course", required=True, help='e.g. "Physique (2)" or physique2')
+    pcws_sync.add_argument("--force", action="store_true", help="re-index unchanged files")
+    pcws_stat = pcws.add_parser("stats", help="show index size")
+    pcws_stat.add_argument("--course", required=True)
+    pcws_search = pcws.add_parser("search", help="query the index")
+    pcws_search.add_argument("--course", required=True)
+    pcws_search.add_argument("--query", required=True)
+    pcws_search.add_argument("--limit", type=int, default=8)
+
     args = p.parse_args(argv)
     if args.cmd == "doctor":
         return doctor()
@@ -156,7 +179,8 @@ def main(argv=None) -> int:
     if args.cmd == "generate":
         meta = pipeline.process_pdf(args.pdf, args.course, args.td,
                                     out_dir=args.out, model=args.model,
-                                    max_tokens=args.max_tokens)
+                                    max_tokens=args.max_tokens,
+                                    notify_enabled=not getattr(args, "no_notify", False))
         print(json.dumps(meta, ensure_ascii=False, indent=2))
         return 0
     if args.cmd == "generate-text":
@@ -167,6 +191,20 @@ def main(argv=None) -> int:
                                      source_kind="manual")
         print(json.dumps(meta, ensure_ascii=False, indent=2))
         return 0
+    if args.cmd == "check":
+        import precheck
+        info = precheck.check(args.pdf)
+        if args.json:
+            print(json.dumps(info, ensure_ascii=False, indent=2))
+        else:
+            precheck.report(info)
+        if args.review is not None:
+            import statements
+            outdir = Path(args.review) if args.review else (
+                paths.OUT / "_review" / Path(args.pdf).stem)
+            summary = statements.review(args.pdf, outdir, td=args.td, model=args.model)
+            print(f"review : {summary['exercises']} exercise(s), {summary['tokens']} tokens -> {outdir}")
+        return 2 if info["issues"] else 0
     if args.cmd == "tp-scan":
         tp_args = ["scan"]
         if args.no_process:
@@ -188,6 +226,19 @@ def main(argv=None) -> int:
         return schedule_cmd(args)
     if args.cmd == "notify":
         return notify_cmd(args)
+    if args.cmd == "courseware":
+        import courseware
+        if args.courseware_cmd == "sync":
+            courseware.sync(args.course, force=args.force)
+            print(json.dumps(courseware.stats(args.course), ensure_ascii=False, indent=2))
+            return 0
+        if args.courseware_cmd == "stats":
+            print(json.dumps(courseware.stats(args.course), ensure_ascii=False, indent=2))
+            return 0
+        if args.courseware_cmd == "search":
+            hits = courseware.search(args.course, args.query, limit=args.limit)
+            print(json.dumps(hits, ensure_ascii=False, indent=2))
+            return 0
     return 2
 
 

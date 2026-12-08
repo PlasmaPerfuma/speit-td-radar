@@ -19,7 +19,7 @@ import paths
 import tp_canvas
 import tp_extract
 import tp_pipeline
-import tp_render
+import tp_vector_pipeline
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -46,7 +46,12 @@ def cmd_render(args) -> int:
     data = json.loads(json_path.read_text(encoding="utf-8"))
     tp = args.tp or tp_extract.guess_tp_label(pdf.name)
     out = Path(args.out) if args.out else json_path.with_suffix(".pdf")
-    result = tp_render.render_annotated(pdf, data, out, args.course, tp)
+    if "document" in data and "analysis" in data:
+        result = tp_vector_pipeline.render_from_json(
+            json_path, out, args.course, tp, data=data)
+    else:
+        import tp_render
+        result = tp_render.render_annotated(pdf, data, out, args.course, tp)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 

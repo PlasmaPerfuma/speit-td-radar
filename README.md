@@ -95,7 +95,36 @@ python app\tdradar.py canvas download --course 95175 --match TD7_e
 # Manual end-to-end generation for a downloaded PDF
 python app\tdradar.py generate --pdf inbox\canvas\algebre\TD7\Algèbre_TD7_e.pdf `
   --course "Algèbre I" --td TD7
+
+# Dry-run the extraction/chunking only (no LLM, seconds)
+python app\tdradar.py check --pdf inbox\canvas\series\TD11\TD-11.pdf
+
+# Same, plus per-exercise crop images transcribed by a vision model for review
+python app\tdradar.py check --pdf inbox\canvas\series\TD11\TD-11.pdf `
+  --review out\_review\td11 --td "Series TD11"
 ```
+
+### Statement check (`check --pdf`)
+
+`check` runs the text-layer extraction and the exercise splitter only, and reports
+the order, size and first line of every exercise block plus a list of problems
+(`exercise_order_not_monotonic`, `formula_fragmented`, ...). It is the cheap way to
+confirm that the statements are read correctly before spending LLM tokens.
+
+Extraction is text-first: `app/extract.py` runs `pdftotext -layout` and uses the
+result only when `app/vision_source.py:text_trust()` accepts it (a document full of
+math with **zero** `+` characters is a broken Type 3 / no-ToUnicode text layer, see
+below). Reading order is never re-derived from the character grid — the gutter rebuild
+was removed on 2026-12-07 after it turned out to change the order of no trusted
+document in the whole Canvas corpus, while every document it did fix was one whose
+glyphs were missing anyway. Order problems are therefore a transcription problem, and
+they are solved by the per-exercise vision path.
+
+`--review DIR` crops each exercise (heading + following lines down to the next
+heading, whole page width) to `DIR/exN.png` and asks the vision model to transcribe it
+into Markdown + LaTeX, then writes `DIR/review.md` (crops + transcriptions, for eyeballing
+the source against the parsed statements) and `DIR/review.json`. This is the path that
+preserves formulas: the text layer can mangle or drop them, the crop cannot.
 
 Outputs go to `out\<course>_<td>\`:
 
@@ -107,9 +136,46 @@ Outputs go to `out\<course>_<td>\`:
 
 Screenshots of the text statement are deliberately **not** inserted into the generated revision PDF. Genuine source diagrams, circuits and other explanatory figures are still extracted and inserted at the corresponding question. The local statement guard checks the generated statement against the source PDF's function vocabulary, and automatically retries once with column-aware source text if a formula looks invented. It never asks for manual verification.
 
-### Broken PDF text layer fallback
+### Drawing-answer guard
 
-Some PDFs use Type 3 fonts without a ToUnicode map; `pdftotext` then returns control characters and the quality gate refuses them. Put a human/OCR transcription at `data\manual\<course-slug>_<td>.txt` (for example `data\manual\séries_td7.txt`) and run `generate` again. The pipeline uses the transcription automatically when extraction fails. You can also bypass PDF extraction directly:
+Questions that explicitly ask for a drawing (`faire un schéma`, `tracer`, `représenter`, `diagramme`, `graphique`) are marked `requires_figure` by the analysis prompt, with a `figure_hint` describing the expected axes/labels. `app/td_figure_audit.py` checks every rendered JSON: if a marked question has no `figure` block with an existing image path, rendering (and therefore the Canvas push) stops with a Chinese error instead of silently publishing a text-only answer. For older JSON without markers, use `python app\td_figure_audit.py <json> --legacy` for a read-only report. A one-off figure can be produced with a script such as `tests\make_td4_ex43_schema.py` or `tests\make_td4_ex45_q1_pv.py` and inserted as:
+
+```json
+{"type": "figure", "path": "C:\\...\\figures\\td4_ex43_q1_schema.png", "caption": "..."}
+```
+
+### Default flow: text layer, then per-exercise vision transcription
+
+Every handout goes through one decision in `app/pipeline.py`:
+
+1. `extract.py` produces the text layer; `vision_source.text_trust()` checks it
+   (`math >= 3 and plus == 0` ⇒ untrusted).
+2. **Trusted** ⇒ the text goes to the analyser as before (`source_kind="pdf"`).
+3. **Untrusted** ⇒ `vision_source.build_source()` cuts the PDF into one crop per
+   exercise (PyMuPDF block order, footer dropped, per-column clamping), transcribes
+   each crop with the vision model, and that transcription — not the text layer —
+   is what the analyser copies the statements from (`source_kind="vision"`). A
+   transcript that still contains `[[UNREADABLE]]`, or whose question count does not
+   match the numbered lines on the image, is retried once; if it still fails the
+   document stops instead of publishing.
+4. After analysis, `vision_source.reconcile()` overwrites every statement with the
+   transcription verbatim, so the model can format and explain but cannot paraphrase
+   a statement away.
+5. `render_audit.py` then audits the rendered JSON and TeX (duplicate long lines,
+   `\[`/LaTeX leaking into the body, item/solution count mismatch, statements absent
+   from the source) and refuses to render or push when it finds an error. Disable with
+   `TD_RADAR_RENDER_AUDIT=0`; re-run over old output with
+   `python app\render_audit.py --all data\out`.
+
+Crops and transcripts are cached next to the output (`<out>\vision\transcripts.json`,
+keyed by the PDF sha256), so a re-render costs no tokens.
+
+### Manual transcription fallback
+
+If a handout is a scan, or the vision transcription is refused, put a human
+transcription at `data\manual\<course-slug>_<td>.txt` (for example
+`data\manual\séries_td7.txt`) and run `generate` again. You can also bypass PDF
+extraction directly:
 
 ```powershell
 python app\tdradar.py generate-text --text data\manual\séries_td7.txt `
@@ -121,17 +187,26 @@ The notification is marked `（文本回退）` so it is clear the source was tr
 ## TP Radar
 
 TP Radar is the lab-handout companion. It scans the Physique (1)/(2) Canvas
-modules (so old TP1–TP4 releases are included), pairs `Énoncé_TPn.pdf` with
-`Présentation(PPT)_TPn.pdf`, and keeps the **original PDF pages untouched**.
-After each source page it inserts a Chinese annotation page, so figures,
-section order and the teacher's layout stay intact.
+modules (so old TP1–TP4 releases are included) and pairs
+`Énoncé_TPn.pdf` with `Présentation(PPT)_TPn.pdf`.
 
-The LLM reads the pre-class section in one call and returns:
+The current renderer builds a **continuous annotated edition**, not facing
+annotation pages:
 
-- whether there is pre-class work (`【有课前任务】` / `【无课前任务】`);
-- per-question theory translation/knowledge/solution, or a text-only software
-  card for tools such as LTspice;
-- per-page notes and protocol quick-reference cards.
+- source paragraphs and headings are extracted as **vector text** (not
+  screenshots), in reading order;
+- a Chinese translation is placed immediately below each source paragraph;
+- framed measurement tables and real apparatus figures are cropped from the
+  source (only these are images);
+- the pre-class answers and each `Protocole` interpretation are breakable
+  low-saturation blocks inserted after the relevant source section;
+- the source header/footer rules and serif typography are reproduced.
+
+One LLM pass (`tp_vector_analyze.py`) returns translations, formula LaTeX,
+the structured pre-class answers (prompt + translation + knowledge + approach +
+CPGE French solution), and protocol data processing. The pipeline is
+`tp_vector_extract.py` → `tp_vector_analyze.py` → `tp_vector_pipeline.py` →
+`tp_vector_render.py`; `tp_pipeline.py` delegates to it for Canvas and CLI.
 
 ```powershell
 # Inspect everything Canvas exposes for TP
@@ -179,6 +254,12 @@ python app\tdradar.py schedule uninstall
 Default: Monday+Tuesday from 11:30 every 5 minutes until 23:59, other days once
 at 12:00. The task runs `canvas poll --once --download --process`.
 
+`run_hidden.vbs` waits for the poll to finish (`Run ..., True`). Without that,
+Task Scheduler sees `wscript.exe` exit immediately and can start a second poll
+while the first is still generating PDFs, producing duplicate WeCom pushes.
+`app/runlock.py` is a second guard: a second poll/scan logs
+`another poll is already running; skip` instead of processing the same file.
+
 ## Notifications
 
 After rendering, the PDF can be pushed to a phone. Configure `data\notify.json` (ignored by Git):
@@ -199,6 +280,11 @@ python app\tdradar.py notify test
 ```
 
 The WeCom provider sends a text message and uploads the latest `*_解答.pdf` as a file message.
+
+Sent PDFs are recorded by SHA-256 in `data\notify_sent.json` (separate
+`td`/`tp` channels). A retry or state reset that produces byte-identical PDF
+will log `skipped: already_sent` instead of pushing the same file again; a
+corrected PDF has different bytes and is still sent.
 
 ## Control panel
 
@@ -247,10 +333,14 @@ app/pipeline.py ──► extract.py ──► quality.py ──► analyze.py �
 | `app/td_render.py` | LaTeX renderer and compile wrapper |
 | `app/paths.py` | Repo paths in dev; `%APPDATA%\TD Radar` when frozen |
 | `app/tp_canvas.py` | TP module/file discovery, state, signed download |
-| `app/tp_extract.py` | Page-numbered PDF/PPT transcript |
-| `app/tp_analyze.py` | One-call pre-class detection + annotation JSON |
-| `app/tp_render.py` | Original pages + interleaved Chinese annotation pages |
-| `app/tp_pipeline.py` | TP download → extract → analyze → render → push |
+| `app/tp_vector_extract.py` | Ordered vector blocks; heading/formula/table detection |
+| `app/tp_vector_analyze.py` | One-call translations + formula LaTeX + pre-class/protocol JSON |
+| `app/tp_vector_render.py` | Continuous LaTeX annotated edition |
+| `app/tp_vector_pipeline.py` | Generic vector TP pipeline + notify ledger |
+| `app/tp_extract.py` | Legacy page-numbered PDF/PPT transcript |
+| `app/tp_analyze.py` | Legacy page-anchored analysis |
+| `app/tp_render.py` | Legacy original pages + annotation pages |
+| `app/tp_pipeline.py` | Backward-compatible entry point (uses vector pipeline) |
 | `app/tp_schedule.py` | Separate daily `TP Radar Daily` task |
 | `packaging/` | PyInstaller build script and notes |
 

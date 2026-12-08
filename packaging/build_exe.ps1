@@ -25,11 +25,13 @@ $env:PYTHONPATH = "$root\.tools\pyinstaller"
     --add-data "panel;panel" `
     --hidden-import webview --collect-all webview `
     --hidden-import pymupdf `
+    --hidden-import matplotlib --collect-data matplotlib `
     --paths app --distpath dist --workpath build\pyinstaller `
     app\tdradar.py
 
 Write-Host "Built: $root\dist\tdradar\tdradar.exe"
 Copy-Item (Join-Path $root "run_tp_hidden.vbs") (Join-Path $root "dist\tdradar\run_tp_hidden.vbs") -Force
+Copy-Item (Join-Path $root "run_hidden.vbs") (Join-Path $root "dist\tdradar\run_hidden.vbs") -Force
 
 # Local Authenticode signing is optional but keeps rebuilds free of the
 # "Unknown publisher" prompt on this machine.

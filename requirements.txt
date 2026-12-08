@@ -1,3 +1,4 @@
 # Runtime: pywebview is needed only for the native control-panel window.
 # CLI/canvas/PDF commands work without it; the panel falls back to a browser.
 pywebview==6.2.1
+pymupdf>=1.24
