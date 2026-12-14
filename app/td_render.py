@@ -167,9 +167,18 @@ def _tidy_math(body: str) -> str:
 
 
 def _display_to_inline(text: str) -> str:
-    """LaTeX display delimiters reach us from transcriptions and from the
+    r"""LaTeX display delimiters reach us from transcriptions and from the
     analyser.  The tokenizer below only knows $...$, so a leftover \[ ... \]
-    used to be printed verbatim on the page."""
+    used to be printed verbatim on the page.
+
+    ``$$ ... $$`` was the same trap in a nastier form: the tokenizer paired the
+    *second* opening dollar with the *first* closing one, shifted every later
+    ``$`` by one, dumped the rest as prose and escaped the backslashes —
+    producing ``\\textbackslash{}int`` and TeX's "Missing $ inserted" (TD13).
+    Display math is folded to inline math before tokenizing.
+    """
+    text = re.sub(r"\$\$(.+?)\$\$",
+                  lambda m: "$" + _tidy_math(m.group(1)) + "$", text, flags=re.S)
     text = re.sub(r"\\\[(.+?)\\\]",
                   lambda m: "$" + _tidy_math(m.group(1)) + "$", text, flags=re.S)
     text = re.sub(r"\\\((.+?)\\\)",

@@ -113,10 +113,14 @@ def zh_body(s: str) -> str:
 
 
 def _split_fields(text: str) -> list[str]:
-    """面板字段被「、」串在同一行时拆开：每个片段都带 = 或 →。"""
-    if text.count("=") + text.count("→") >= 2 and "、" in text:
+    """面板字段被「、」串在同一行时拆开：每段都必须带箭头（→）。
+
+    只看「→」不看「=」——正文里的 ``按 $R=1$ kΩ、$R'=20$ kΩ、$C=0,1$ µF 接好``
+    也含多个等号和顿号，但那是句子，拆开就成了三截断句。
+    """
+    if text.count("→") >= 2 and "、" in text:
         parts = [p.strip() for p in text.split("、") if p.strip()]
-        if len(parts) >= 2 and all(("=" in p or "→" in p) for p in parts):
+        if len(parts) >= 2 and all("→" in p for p in parts):
             return parts
     return [text]
 
@@ -329,9 +333,12 @@ def mathify(s: str) -> str:
 
     def _mono(m: re.Match) -> str:
         inner = m.group(1)
-        if any(ord(c) > 127 for c in inner):
-            # `mℓ` / `T₁` are quantities, not instrument labels: drop the ticks
-            # and let the normal math rules handle them.
+        # `mℓ` / `T₁` are quantities, not instrument labels: drop the ticks and
+        # let the normal math rules handle them.  Accented Latin letters are the
+        # opposite case — panel labels such as `Fréquence` or `Échelle
+        # verticale` must reach \texttt (LMMono10 has the Latin-1 glyphs), so the
+        # test looks for math characters instead of any non-ASCII byte.
+        if any(c in "ℓ₀₁₂₃₄₅₆₇₈₉⁻_^\\${}~" for c in inner):
             return inner
         return hold(r"\texttt{" + text_escape(inner) + "}")
 
@@ -645,6 +652,9 @@ def _lab_item(it: dict[str, Any]) -> str:
     conclusion = it.get("conclusion_fr") or ""
     if conclusion:
         lines.append(r"\frline{" + mathify(conclusion) + r"}")
+    conclusion_zh = it.get("conclusion_zh") or ""
+    if conclusion_zh:
+        lines.append(r"\zh{" + zh_body(conclusion_zh) + r"}")
     return "{\\raggedright\n" + "\n".join(lines) + "\n}"
 
 
@@ -656,6 +666,11 @@ def _protocol(p: dict[str, Any]) -> str:
     goal = str(guide.get("goal_zh") or p.get("goal_zh") or "").strip()
     if goal:
         lines.append(r"\noindent\textbf{实验目的：}" + mathify(goal) + r"\par")
+    process = guide.get("process_zh") or p.get("process_zh") or []
+    if process:
+        lines.append(r"\vspace{.08em}\noindent\textbf{过程概览：}")
+        for ln in _as_lines(process):
+            lines.append(r"\noindent " + mathify(_mono_fields(ln)) + r"\par")
     steps = guide.get("steps_zh") or p.get("steps_zh") or []
     if steps:
         lines.append(r"\vspace{.15em}\noindent\textbf{操作步骤：}")
@@ -669,9 +684,14 @@ def _protocol(p: dict[str, Any]) -> str:
                          "figure_height": guide.get("figure_height") or ".30\\textheight"})
     if gfig:
         lines.append(gfig)
-    expected = guide.get("expected_zh") or p.get("expected_zh") or ""
-    if expected:
-        lines.append(r"\vspace{.10em}\noindent\textbf{预期结果：}" + mathify(expected) + r"\par")
+    expected_fr = str(guide.get("expected_fr") or p.get("expected_fr") or "").strip()
+    expected_zh = str(guide.get("expected_zh") or p.get("expected_zh") or "").strip()
+    if expected_fr or expected_zh:
+        lines.append(r"\vspace{.10em}\noindent\textbf{预期结果：}")
+        if expected_fr:
+            lines.append(r"\frline{" + mathify(expected_fr) + r"}")
+        if expected_zh:
+            lines.append(r"\zh{" + zh_body(expected_zh) + r"}")
     data = p.get("data_zh") or ""
     if isinstance(data, list):
         data = "；".join(str(x) for x in data)

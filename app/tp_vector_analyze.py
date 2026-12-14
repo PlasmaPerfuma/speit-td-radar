@@ -54,7 +54,8 @@ PROMPT = r"""你是巴院卓越工程师学院（SPEIT）的实验课助教。�
   - formula：该题用到的公式，LaTeX 不带 $（可空）；
   - processing_zh：计算步骤数组（measure/plot 才需要，最多 4 步）；
   - result_zh：预期结果或判断标准（可空）；
-  - conclusion_fr：一句可直接交给老师的法语结论（可空）。
+  - conclusion_fr：一句可直接交给老师的法语结论（可空）；
+  - conclusion_zh：上面那句法语结论的中文对照（`conclusion_fr` 非空时必须填）。
   - figure_spec：**只有题目要求画电路图时**才填（画特性曲线/示波器截图不要填），结构固定：
     `{"kind":"chain","title":"法语图题","source":{"label":"GBF","value":"v_e(t)"},"series":[{"type":"R","label":"R","value":"1 kΩ"}],"shunt":[{"type":"C","label":"C","value":"1 µF"}],"probe":{"label":"CH1","value":"v_s(t)"}}`
     type 只能是 R/C/L；series 是沿上轨串联的元件，shunt 是下轨上的并联元件（最多一个）；不要写坐标、不要写 LaTeX 绘图命令，画图由排版程序完成。不确定元件值时留空字符串，不要编造教材以外的数值。
@@ -69,18 +70,19 @@ PROMPT = r"""你是巴院卓越工程师学院（SPEIT）的实验课助教。�
 - 数值示例必须标明“假设值”，不要伪造原始实验数据。
 
 五、方案级解读（插在该方案介绍文字结束、题目开始之前的位置）
-- 每个 Protocole 给一个 `guide`，固定三段顺序：目的 → 操作步骤 → 预期结果。
+- 每个 Protocole 给一个 `guide`，固定四段顺序：目的 → 过程概览 → 操作步骤 → 预期结果。
 - `guide.goal_zh`：这一方案要观察或验证什么，1–2 句。
-- `guide.steps_zh`：3–8 条操作步骤，每条必须能照着在仪器面板上完成。
+- `guide.process_zh`：**约 100 字、3–4 句**，动手前让人看懂整个流程和要盯的现象——先做什么、再改什么、最后看什么。写成字符串数组，一句一行。不写按键清单（那是操作步骤的事），也不要重复目的。
+- `guide.steps_zh`：3–8 条操作步骤，每条必须能照着在仪器面板上完成。**正文一律用中文**；只有仪器面板/屏幕上真实显示的字段名保留法语原文（`Amplitude`、`Fréquence`、`Échelle verticale`、`Couplage`、`Sonde`、`Base de temps`、`Déclenchement` 等），并且**必须用反引号包起来**——排版会把反引号里的词排成等宽字体；漏掉反引号就会和正文同字体，这是最容易犯的错。信号名、元件值、单位照旧（`$v_e(t)$`、1 kΩ、Vpp）。
 - **一条步骤里如果含多组互不相干的信息（不同面板字段、波形定义、换算结果），必须拆成多行**：把该条写成**字符串数组**，一行只讲一件事；同一控件的原式与换算可以留在同一行。
-  - 例：["AFG-2225 CH1：Forme → Sinusoïdale", "Fréquence → 5 kHz（取值建议）", "v₁(t)=A+B cos(ωt+φ)，A=8,700 V、B=296 mV", "Décalage=8,700 V、Amplitude=2×296 mV=592 mVpp"]
+  - 例：["AFG-2225 CH1：`Forme` → Sinusoïdale", "`Fréquence` → 5 kHz（取值建议）", "v₁(t)=A+B cos(ωt+φ)，A=8,700 V、B=296 mV", "`Décalage`=8,700 V、`Amplitude`=2×296 mV=592 mVpp"]
   - 反例（会被打回）：把所有字段用「；」挤在一行。
 - **参数必须落到面板字段和具体数值**：不要写「频率为几千赫兹」「适当调节」「设置合适的幅值」这类模糊说法。
 - 讲义没给具体值的参数，你选一个合理值，并在该步骤末尾标「（取值建议）」。
 - 单位写清楚：`Amplitude` 用 Vpp、`Décalage` 用 V、`Fréquence` 用 kHz、`Phase` 用 °。
 - 讲义用符号给出波形时，必须换算成面板值（换算规则见下方仪器面板表），并在步骤里体现换算，例如：
   「v₁(t)=A+B cos(ωt+φ)，A=8,700 V、B=296 mV → `Décalage`=8,700 V、`Amplitude`=2×296 mV=592 mVpp」。
-- `guide.expected_zh`：做完应在屏幕上看到什么（波形形状、读数、数据趋势），1–3 句。
+- `guide.expected_fr`：做完应在屏幕上看到什么（波形形状、读数、数据趋势），1–3 句**法语**，可直接交给老师；`guide.expected_zh`：同一段的中文对照翻译。两者一一对应，不要只写一种。
 - **位置由你判断，不要靠猜标题编号**：给每个方案填两个块 id——
   - `section_start`：这个方案真正开始的那一块（通常是 `Protocole n` 小标题块，也可能是它前面那句引入语）；
   - `first_question`：这个方案里**第一道编号小题**的块 id。
@@ -122,8 +124,10 @@ PROMPT = r"""你是巴院卓越工程师学院（SPEIT）的实验课助教。�
       "guide_after": "p1_b14",
       "guide": {
         "goal_zh": "",
-        "steps_zh": [["AFG-2225 CH1：Forme → Sinusoïdale", "Fréquence → 5 kHz（取值建议）", "Décalage=8,700 V、Amplitude=2×296 mV=592 mVpp"], "Connecter la sortie CH1 à la voie 1 de l'oscilloscope"],
-        "expected_zh": ""
+        "process_zh": ["先按图接好电路并给运放供电。", "把信号源设成方波，接到输入端，用双通道同时看输入与输出。", "改频率和幅值，观察输出波形形状与峰峰值的变化。"],
+        "steps_zh": [["AFG-2225 CH1：`Forme` → Sinusoïdale", "`Fréquence` → 5 kHz（取值建议）", "`Décalage`=8,700 V、`Amplitude`=2×296 mV=592 mVpp"], "把 CH1 输出接到示波器第 1 通道"],
+        "expected_fr": "Sur CH1 on observe un créneau de 2,0 Vpp ; sur CH2 un triangle de 5 Vpp, inversé.",
+        "expected_zh": "第 1 通道应看到 2,0 Vpp 的方波；第 2 通道应看到 5 Vpp 的三角波，且与输入反相。"
       },
       "data_zh": ["..."],
       "cautions_zh": ["..."],
@@ -138,7 +142,8 @@ PROMPT = r"""你是巴院卓越工程师学院（SPEIT）的实验课助教。�
           "formula": "",
           "processing_zh": [],
           "result_zh": "",
-          "conclusion_fr": ""
+          "conclusion_fr": "",
+          "conclusion_zh": ""
         }
       ]
     }
@@ -177,6 +182,12 @@ def _clean_json(text: str) -> str:
 
 def _str_list(value) -> list[str]:
     return [str(x).strip() for x in (value or []) if str(x).strip()]
+
+
+def _has_cjk(text: str) -> bool:
+    """True when the string carries at least one Chinese character."""
+    return any(0x3400 <= ord(c) <= 0x9FFF or 0xF900 <= ord(c) <= 0xFAFF
+               for c in str(text or ""))
 
 
 def _clean_line(text: str) -> str:
@@ -302,12 +313,20 @@ def _normalize(data: dict, document: TPDocument) -> dict:
             value = str(p.get(key) or "")
             p[key] = value if value in known else ""
         raw_guide = p.get("guide") if isinstance(p.get("guide"), dict) else {}
-        # Accept the older flat fields so an old JSON still renders.
+        # Accept the older flat fields so an old JSON still renders.  Older
+        # documents put the French expected text in `expected_zh`; if it has no
+        # Chinese in it, treat it as the French line and leave the translation
+        # empty rather than printing French under a Chinese label.
+        expected_zh = str(raw_guide.get("expected_zh") or p.get("expected_zh") or "").strip()
+        expected_fr = str(raw_guide.get("expected_fr") or p.get("expected_fr") or "").strip()
+        if not expected_fr and expected_zh and not _has_cjk(expected_zh):
+            expected_fr, expected_zh = expected_zh, ""
         p["guide"] = {
             "goal_zh": str(raw_guide.get("goal_zh") or p.get("goal_zh") or "").strip(),
+            "process_zh": _step_list(raw_guide.get("process_zh") or p.get("process_zh")),
             "steps_zh": _step_list(raw_guide.get("steps_zh") or p.get("steps_zh")),
-            "expected_zh": str(raw_guide.get("expected_zh")
-                               or p.get("expected_zh") or "").strip(),
+            "expected_fr": expected_fr,
+            "expected_zh": expected_zh,
         }
         p["data_zh"] = _str_list(p.get("data_zh"))
         p["cautions_zh"] = _str_list(p.get("cautions_zh"))
@@ -333,6 +352,7 @@ def _normalize(data: dict, document: TPDocument) -> dict:
                 "processing_zh": _step_list(it.get("processing_zh")),
                 "result_zh": str(it.get("result_zh") or "").strip(),
                 "conclusion_fr": str(it.get("conclusion_fr") or "").strip(),
+                "conclusion_zh": str(it.get("conclusion_zh") or "").strip(),
                 "figure_spec": it.get("figure_spec") if isinstance(it.get("figure_spec"), dict) else None,
             }
             if not item["label"]:

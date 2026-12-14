@@ -295,6 +295,39 @@ def _normalize_statement_items(items) -> list[dict]:
     return out
 
 
+def _dedupe_exercises(exercises: list) -> list:
+    """Drop duplicate exercise numbers produced by the analyser.
+
+    TD13's LLM pass emitted two different problems both labelled
+    "Exercice 3": the real one (product of uniformly convergent sequences)
+    and a hallucinated series exercise.  Keeping both made the renderer print
+    a duplicate heading and the audit hard-fail, so no PDF was ever produced.
+    Keep the richer of the two; when they are equally rich keep the first.
+    """
+    def weight(ex: dict) -> int:
+        try:
+            return len(json.dumps(ex, ensure_ascii=False))
+        except Exception:  # noqa: BLE001
+            return 0
+
+    kept: dict[str, dict] = {}
+    order: list[str] = []
+    loose: list[dict] = []
+    for ex in exercises:
+        if not isinstance(ex, dict):
+            continue
+        no = str(ex.get("no") or "").strip().lower()
+        if not no:
+            loose.append(ex)
+            continue
+        if no not in kept:
+            kept[no] = ex
+            order.append(no)
+        elif weight(ex) > weight(kept[no]):
+            kept[no] = ex
+    return [kept[no] for no in order] + loose
+
+
 def normalize(data: dict, course: str, td: str) -> dict:
     data.setdefault("title", "TD")
     data.setdefault("course", course)
@@ -305,6 +338,7 @@ def normalize(data: dict, course: str, td: str) -> dict:
     # Keep exercise order identical to the handout, even if the PDF text layer
     # (or a repair pass) returns them shuffled.
     data["exercises"].sort(key=lambda ex: _ex_num(str(ex.get("no", "")) if isinstance(ex, dict) else ""))
+    data["exercises"] = _dedupe_exercises(data["exercises"])
     for index, exercise in enumerate(data["exercises"], 1):
         exercise.setdefault("no", f"Exercice {index}")
         exercise.setdefault("theme_zh", exercise.get("theme", ""))
