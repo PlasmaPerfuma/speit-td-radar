@@ -161,6 +161,8 @@ python app\tdradar.py schedule uninstall
 自动重试有上限。某份文件失败会先推一条“生成失败”，随后退避重试；达到
 `MAX_AUTO_ATTEMPTS`（3 次）后进入 parked 状态并推一条 **“需要人工干预”**，
 不再无限沉默重试。修好原因后用 `--force` 重跑，或上传新版本（会重置计数）。
+升级推送以 🚨 横幅开头，并用 LLM 把报错转成一句人话；解释不了时就不写原因，
+不会把堆栈直接发给你。
 
 ```powershell
 python app\tdradar.py canvas health           # 上次成功轮询时间/是否陈旧

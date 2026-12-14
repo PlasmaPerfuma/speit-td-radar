@@ -33,6 +33,39 @@ class FailureEscalationTest(unittest.TestCase):
         self.assertEqual(entry["process_attempts"], 0)
         self.assertTrue(entry["processed"])
 
+    def test_escalation_banner_and_plain_reason(self) -> None:
+        """The push must be visibly marked and hide the raw traceback."""
+        import notify
+        sent: list[tuple[str, str]] = []
+        orig_plain, orig_send = canvas._plain_error, notify.send
+        canvas._plain_error = lambda raw: "有一处公式写错了，排版失败。"
+        notify.send = lambda title, body, file=None: sent.append((title, body)) or {"text": True}
+        try:
+            canvas._notify_failure(
+                {"process_attempts": canvas.MAX_AUTO_ATTEMPTS},
+                RuntimeError("hidden traceback detail"), "Séries", "TD13", "TD13.pdf")
+        finally:
+            canvas._plain_error, notify.send = orig_plain, orig_send
+        title, body = sent[0]
+        self.assertIn("🚨", title)
+        self.assertIn("需要人工干预", title)
+        self.assertIn("有一处公式写错了", body)
+        self.assertNotIn("hidden traceback detail", body)
+
+    def test_escalation_without_reason_keeps_advice(self) -> None:
+        import notify
+        sent: list[tuple[str, str]] = []
+        orig_plain, orig_send = canvas._plain_error, notify.send
+        canvas._plain_error = lambda raw: None
+        notify.send = lambda title, body, file=None: sent.append((title, body)) or {"text": True}
+        try:
+            canvas._notify_failure({"process_attempts": canvas.MAX_AUTO_ATTEMPTS},
+                                   RuntimeError("x"), "Séries", "TD13", "TD13.pdf")
+        finally:
+            canvas._plain_error, notify.send = orig_plain, orig_send
+        self.assertIn("重新运行", sent[0][1])
+        self.assertNotIn("x\n", sent[0][1])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -230,31 +230,62 @@ def _mark_failure(entry: dict, exc: Exception) -> None:
         entry["next_attempt_ts"] = None
 
 
+_PLAIN_PROMPT = (
+    "你是后台自动化任务的运维助手。下面是一条报错。请用一两句简体中文，"
+    "向完全不懂技术的用户说明：大概哪里出了问题、他需要做什么。"
+    "不要出现代码、文件路径、状态码、变量名、日志等术语；不确定时只说"
+    "“请检查配置或稍后重新运行”。总长不超过 80 字，只输出这句话，不要解释过程。"
+)
+
+
+def _plain_error(raw: str) -> str | None:
+    """One plain-Chinese sentence for a human; None when the LLM cannot help."""
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    try:
+        import llm
+        text, _usage = llm.chat(
+            [{"role": "system", "content": _PLAIN_PROMPT},
+             {"role": "user", "content": raw[:1500]}],
+            max_tokens=240, temperature=0.2, timeout=45,
+            reasoning_effort="none")
+        text = (text or "").strip().strip('"“”')
+        return text.splitlines()[0][:120] if text else None
+    except Exception as exc:  # noqa: BLE001
+        log(f"plain error explanation failed: {exc}")
+        return None
+
+
 def _notify_failure(entry: dict, exc: Exception, label: str, td: str, name: str) -> None:
     """Push a failure once per attempt series, then escalate once.
 
     A failed render used to exist only in the log: the TD simply never arrived
     and nothing said so (TD13, two weeks silent).  First failure sends a short
-    notice; when automatic retries are exhausted it sends a second
-    "needs a human" push and stops retrying, so an unfixable file cannot spam
-    the phone every 15 minutes.
+    notice; when automatic retries are exhausted it sends a loud
+    "需要人工干预" push with an LLM-written plain-Chinese reason, then stops
+    retrying so an unfixable file cannot spam the phone every 15 minutes.
     """
     attempts = int(entry.get("process_attempts") or 0)
     if attempts == 1:
         try:
             import notify
-            notify.send(f"{label} {td} 生成失败",
-                        f"{name}\n{str(exc)[:200]}\n\n会自动重试；修好后可手动 --force 重跑。")
+            notify.send(f"⚠️ {label} {td} 生成失败（会自动重试）",
+                        f"文件：{name}\n\n这次自动生成没成功，程序稍后会再试；"
+                        f"如果连续失败，会再提醒你人工处理。")
             log(f"failure notified for {name}")
         except Exception as notify_exc:  # noqa: BLE001
             log(f"failure notification failed: {notify_exc}")
     elif attempts == MAX_AUTO_ATTEMPTS:
+        reason = _plain_error(str(exc))
+        lines = ["━" * 12, "🚨 需要人工干预 🚨", "━" * 12, "", f"文件：{name}", ""]
+        if reason:
+            lines += [f"问题：{reason}", ""]
+        else:
+            lines += ["自动处理多次都没有成功。", "", "请检查后再重新运行。"]
         try:
             import notify
-            notify.send(f"{label} {td} 需要人工干预",
-                        f"{name}\n已自动重试 {attempts} 次仍失败，已停止自动重试。\n\n"
-                        f"错误：{str(exc)[:300]}\n\n"
-                        f"处理后可执行 --force 重跑，或修代码后重新扫描。")
+            notify.send(f"🚨【需要人工干预】{label} {td}", "\n".join(lines))
             log(f"escalation notified for {name}")
         except Exception as notify_exc:  # noqa: BLE001
             log(f"escalation notification failed: {notify_exc}")
@@ -291,10 +322,10 @@ def _save_heartbeat(hb: dict) -> None:
         pass
 
 
-def _alert_needs_human(text: str) -> None:
+def _alert_needs_human(title: str, body: str) -> None:
     try:
         import notify
-        notify.send("TD Radar 需要人工干预", text)
+        notify.send(f"🚨【需要人工干预】{title}", body)
         log("needs-human alert pushed")
     except Exception as exc:  # noqa: BLE001
         log(f"needs-human alert failed: {exc}")
@@ -318,10 +349,14 @@ def _check_stale(hb: dict) -> None:
     if time.time() - float(hb.get("last_alert") or 0) < ALERT_EVERY_SECONDS:
         return
     hours = (time.time() - last_ok) / 3600
-    _alert_needs_human(
-        f"自动扫描已有 {hours:.0f} 小时没有成功运行。\n"
-        f"最后错误：{str(hb.get('last_error') or '无')[:300]}\n\n"
-        f"请检查计划任务 TD Radar Poll 是否在运行、exe 路径是否有效、Canvas token/LLM 配置是否过期。")
+    reason = _plain_error(str(hb.get("last_error") or "")) if hb.get("last_error") else None
+    lines = ["━" * 12, "🚨 需要人工干预 🚨", "━" * 12, "",
+             f"自动扫描已有 {hours:.0f} 小时没有成功运行。", ""]
+    if reason:
+        lines += [f"问题：{reason}", ""]
+    else:
+        lines += ["请检查电脑上的自动任务是否还在正常运行。"]
+    _alert_needs_human("TD Radar 已停止正常工作", "\n".join(lines))
     hb["last_alert"] = time.time()
     _save_heartbeat(hb)
 

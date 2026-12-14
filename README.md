@@ -266,6 +266,9 @@ Automatic retries are bounded. A failed file notifies once, retries with
 backoff, and after `MAX_AUTO_ATTEMPTS` (3) is parked with a
 **“需要人工干预”** push instead of failing silently for weeks; fix the cause and
 rerun with `--force` (or upload a new revision, which restarts the counter).
+The escalation push opens with a 🚨 banner and uses the LLM to turn the error
+into one plain-Chinese sentence; when it cannot explain, the reason is omitted
+instead of dumping a traceback.
 
 ```powershell
 python app\tdradar.py canvas health           # last successful poll / staleness
