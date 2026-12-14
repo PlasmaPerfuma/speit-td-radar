@@ -260,6 +260,23 @@ while the first is still generating PDFs, producing duplicate WeCom pushes.
 `app/runlock.py` is a second guard: a second poll/scan logs
 `another poll is already running; skip` instead of processing the same file.
 
+### Failure escalation and health
+
+Automatic retries are bounded. A failed file notifies once, retries with
+backoff, and after `MAX_AUTO_ATTEMPTS` (3) is parked with a
+**“需要人工干预”** push instead of failing silently for weeks; fix the cause and
+rerun with `--force` (or upload a new revision, which restarts the counter).
+
+```powershell
+python app\tdradar.py canvas health           # last successful poll / staleness
+python app\tdradar.py canvas health --alert   # push if no success for 36 h
+```
+
+Every poll writes `data\heartbeat.json`. If no run succeeds for 36 hours
+(missing exe, expired token, disabled task, repeated crash), the next run
+pushes at most one alert per day. `POLLING: heartbeat=...` is also printed in
+`logs\canvas_poll.log`.
+
 ## Notifications
 
 After rendering, the PDF can be pushed to a phone. Configure `data\notify.json` (ignored by Git):

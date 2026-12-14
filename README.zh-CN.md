@@ -151,6 +151,26 @@ python app\tdradar.py schedule uninstall
 默认：周一、周二 11:30 起每 5 分钟到 23:59，其他日期 12:00 跑一次；执行
 `canvas poll --once --download --process`。
 
+`run_hidden.vbs` 会等 poll 结束（`Run ..., True`）；否则任务计划看到
+`wscript.exe` 立刻退出，会在生成 PDF 期间再起一轮，造成重复推送。
+`app/runlock.py` 是第二道保险：重复的 poll/scan 只会记录
+`another poll is already running; skip`。
+
+### 失败升级与健康检查
+
+自动重试有上限。某份文件失败会先推一条“生成失败”，随后退避重试；达到
+`MAX_AUTO_ATTEMPTS`（3 次）后进入 parked 状态并推一条 **“需要人工干预”**，
+不再无限沉默重试。修好原因后用 `--force` 重跑，或上传新版本（会重置计数）。
+
+```powershell
+python app\tdradar.py canvas health           # 上次成功轮询时间/是否陈旧
+python app\tdradar.py canvas health --alert   # 超过 36 小时没成功则推送
+```
+
+每次轮询都会写 `data\heartbeat.json`。如果连续 36 小时没有一次成功运行
+（exe 丢失、token 过期、任务被禁用、反复崩溃），下一次运行会推送告警，
+每天最多一条。`logs\canvas_poll.log` 里也会出现 `POLLING: heartbeat=...`。
+
 ## 通知
 
 渲染完成后可以把 PDF 推到手机。配置 `data\notify.json`（已被 Git 忽略）：

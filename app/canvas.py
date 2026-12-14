@@ -191,6 +191,10 @@ def download(f: dict) -> Path:
 
 RETRY_BASE_SECONDS = 300
 RETRY_MAX_SECONDS = 6 * 3600
+# After this many automatic attempts the file is parked: a further retry cannot
+# fix a prompt/render bug by itself, so we stop burning money and push a
+# "needs a human" message instead of failing silently for two weeks (TD13).
+MAX_AUTO_ATTEMPTS = 3
 
 
 def _retry_delay(attempts: int) -> int:
@@ -220,25 +224,40 @@ def _mark_failure(entry: dict, exc: Exception) -> None:
         "process_attempts": attempts,
         "next_attempt_ts": time.time() + _retry_delay(attempts),
     })
+    if attempts >= MAX_AUTO_ATTEMPTS:
+        # Parked until the user fixes the cause or forces a rerun.
+        entry["needs_human"] = True
+        entry["next_attempt_ts"] = None
 
 
 def _notify_failure(entry: dict, exc: Exception, label: str, td: str, name: str) -> None:
-    """Push a failure once per attempt series.
+    """Push a failure once per attempt series, then escalate once.
 
     A failed render used to exist only in the log: the TD simply never arrived
-    and nothing said so (Algèbre TD13, 2026-12-08).  The push is text-only and
-    fires on the first failure of an episode; the retry loop stays quiet so a
-    broken file cannot spam the phone every 15 minutes.
+    and nothing said so (TD13, two weeks silent).  First failure sends a short
+    notice; when automatic retries are exhausted it sends a second
+    "needs a human" push and stops retrying, so an unfixable file cannot spam
+    the phone every 15 minutes.
     """
-    if int(entry.get("process_attempts") or 0) != 1:
-        return
-    try:
-        import notify
-        notify.send(f"{label} {td} 生成失败",
-                    f"{name}\n{str(exc)[:200]}\n\n会自动重试；修好后可手动 --force 重跑。")
-        log(f"failure notified for {name}")
-    except Exception as notify_exc:  # noqa: BLE001
-        log(f"failure notification failed: {notify_exc}")
+    attempts = int(entry.get("process_attempts") or 0)
+    if attempts == 1:
+        try:
+            import notify
+            notify.send(f"{label} {td} 生成失败",
+                        f"{name}\n{str(exc)[:200]}\n\n会自动重试；修好后可手动 --force 重跑。")
+            log(f"failure notified for {name}")
+        except Exception as notify_exc:  # noqa: BLE001
+            log(f"failure notification failed: {notify_exc}")
+    elif attempts == MAX_AUTO_ATTEMPTS:
+        try:
+            import notify
+            notify.send(f"{label} {td} 需要人工干预",
+                        f"{name}\n已自动重试 {attempts} 次仍失败，已停止自动重试。\n\n"
+                        f"错误：{str(exc)[:300]}\n\n"
+                        f"处理后可执行 --force 重跑，或修代码后重新扫描。")
+            log(f"escalation notified for {name}")
+        except Exception as notify_exc:  # noqa: BLE001
+            log(f"escalation notification failed: {notify_exc}")
 
 
 def _mark_success(entry: dict, meta: dict) -> None:
@@ -249,7 +268,62 @@ def _mark_success(entry: dict, meta: dict) -> None:
         "process_error": None,
         "process_attempts": 0,
         "next_attempt_ts": None,
+        "needs_human": False,
     })
+
+
+HEARTBEAT = paths.DATA_DIR / "heartbeat.json"
+STALE_AFTER_SECONDS = 36 * 3600
+ALERT_EVERY_SECONDS = 24 * 3600
+
+
+def _load_heartbeat() -> dict:
+    try:
+        return json.loads(HEARTBEAT.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _save_heartbeat(hb: dict) -> None:
+    try:
+        HEARTBEAT.write_text(json.dumps(hb, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _alert_needs_human(text: str) -> None:
+    try:
+        import notify
+        notify.send("TD Radar 需要人工干预", text)
+        log("needs-human alert pushed")
+    except Exception as exc:  # noqa: BLE001
+        log(f"needs-human alert failed: {exc}")
+
+
+def _check_stale(hb: dict) -> None:
+    """Alert when no poll has succeeded for STALE_AFTER_SECONDS.
+
+    The scheduled task can keep "running" while every run fails (missing exe,
+    broken token, unparked render bug); refused permissions or a disabled task
+    also stay silent.  One push per day is enough to get a human to look.
+    """
+    last_ok = float(hb.get("last_ok") or 0)
+    if not last_ok:
+        # First run ever: start the clock instead of alerting immediately.
+        hb["last_ok"] = time.time()
+        _save_heartbeat(hb)
+        return
+    if time.time() - last_ok < STALE_AFTER_SECONDS:
+        return
+    if time.time() - float(hb.get("last_alert") or 0) < ALERT_EVERY_SECONDS:
+        return
+    hours = (time.time() - last_ok) / 3600
+    _alert_needs_human(
+        f"自动扫描已有 {hours:.0f} 小时没有成功运行。\n"
+        f"最后错误：{str(hb.get('last_error') or '无')[:300]}\n\n"
+        f"请检查计划任务 TD Radar Poll 是否在运行、exe 路径是否有效、Canvas token/LLM 配置是否过期。")
+    hb["last_alert"] = time.time()
+    _save_heartbeat(hb)
 
 
 def run_once(download_new: bool = False, bootstrap: bool = False,
@@ -258,9 +332,19 @@ def run_once(download_new: bool = False, bootstrap: bool = False,
     if not lock.acquire():
         log("another poll is already running; skip")
         return []
+    hb = _load_heartbeat()
     try:
-        return _run_once_locked(download_new=download_new, bootstrap=bootstrap,
-                                force=force, process_new=process_new)
+        _check_stale(hb)
+        items = _run_once_locked(download_new=download_new, bootstrap=bootstrap,
+                                 force=force, process_new=process_new)
+        hb.update({"last_run": time.time(), "last_ok": time.time(), "last_error": None})
+        _save_heartbeat(hb)
+        log("POLLING: heartbeat=ok")
+        return items
+    except Exception as exc:  # noqa: BLE001
+        hb.update({"last_run": time.time(), "last_error": str(exc)[:300]})
+        _save_heartbeat(hb)
+        raise
     finally:
         lock.release()
 
@@ -342,6 +426,16 @@ def _run_once_locked(download_new: bool = False, bootstrap: bool = False,
                 already_done = bool(old and old.get("processed") and not file_changed and not force)
                 if already_done:
                     continue
+                if old and old.get("needs_human") and not force:
+                    log(f"skip {f['name']}: parked, needs human intervention")
+                    continue
+                if force or file_changed:
+                    # A new upload or an explicit --force starts a clean attempt
+                    # series; otherwise a parked file would stay parked forever.
+                    prior = state["files"].get(key)
+                    if prior:
+                        prior.update({"process_attempts": 0, "needs_human": False,
+                                      "next_attempt_ts": None, "process_error": None})
                 if _retry_waiting(old):
                     log(f"retry postponed {f['name']}: next attempt after backoff")
                     continue
@@ -429,6 +523,23 @@ def cmd_poll(args) -> int:
         time.sleep(max(30, args.interval))
 
 
+def cmd_health(args) -> int:
+    hb = _load_heartbeat()
+    last_ok = float(hb.get("last_ok") or 0)
+    last_run = float(hb.get("last_run") or 0)
+    stale_hours = (time.time() - last_ok) / 3600 if last_ok else None
+    print(json.dumps({
+        "last_ok": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(last_ok)) if last_ok else None,
+        "last_run": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(last_run)) if last_run else None,
+        "stale_hours": round(stale_hours, 1) if stale_hours is not None else None,
+        "last_error": hb.get("last_error"),
+        "healthy": bool(last_ok and time.time() - last_ok < STALE_AFTER_SECONDS),
+    }, ensure_ascii=False, indent=2))
+    if getattr(args, "alert", False):
+        _check_stale(hb)
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description="TD Radar Canvas poller")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -452,6 +563,10 @@ def main(argv=None) -> int:
     pd.add_argument("--process", action="store_true",
                     help="run the LLM->PDF pipeline for matching sujets")
     pd.set_defaults(func=cmd_download)
+
+    ph = sub.add_parser("health", help="show the last successful poll; alert if stale")
+    ph.add_argument("--alert", action="store_true", help="push a WeCom alert when stale")
+    ph.set_defaults(func=cmd_health)
 
     args = p.parse_args(argv)
     return args.func(args)
